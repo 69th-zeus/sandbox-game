@@ -1,27 +1,29 @@
 import * as THREE from 'three/webgpu';
-import { color, fog, uniform, densityFogFactor, exponentialHeightFogFactor, mix, normalWorld, smoothstep } from 'three/tsl';
+import { color, fog, uniform, densityFogFactor, exponentialHeightFogFactor, mix, normalWorld, smoothstep, positionWorld, cameraPosition } from 'three/tsl';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Inspector } from 'three/addons/inspector/Inspector.js';
 import { createPipeline, type Quality } from './painterly/pipeline';
-import { createField, type Field } from './world/height';
-import { buildWorld, type World } from './world';
+import { createWorld } from './world';
 import { fogDrift, clouds, wind } from './world/wind';
-import { loadAvatar } from './game/avatar';
+import { loadAvatar, type AvatarInput } from './game/avatar';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { assetUrl } from './assets';
-import { groundAt } from './world/terrain';
 import { createInput } from './game/input';
-import { Controller, tuning, type Collider } from './game/controller';
+import { Controller, tuning } from './game/controller';
 import { CameraRig } from './game/camera';
+import { createPlayer } from './game/player';
+import { comboSelfCheck } from './game/moves';
 import { Combat, type Target } from './game/combat';
 import { Physics, Character } from './physics/physics';
-import { Felling } from './world/felling';
-import { buildWildlife, type Wildlife } from './world/wildlife';
-import type { TreeRef } from './world/trees';
+import type { Wildlife } from './world/wildlife';
 import { SwordTrail } from './fx/trail';
 import { Particles } from './fx/particles';
 import { Shake } from './fx/shake';
 import { ImpactFX } from './fx/impact';
+import { createFx, fxTuning, fxSelfCheck } from './fx/fx';
+import { createEnemies, enemiesSelfCheck } from './game/enemies';
+import { createAudio } from './audio/audio';
+import { audioSelfCheck } from './audio/pick';
 import type { N } from './painterly/types';
 
 const qs = new URLSearchParams(location.search);
@@ -60,7 +62,11 @@ const fogColor = uniform(color(0xaeb8b0)); // light overcast grey-green
 const fogDensity = uniform(0.011);
 const groundFogDensity = uniform(0.008);
 const groundFogHeight = uniform(0); // set relative to the knight ground below
-scene.fogNode = fog(fogColor, (densityFogFactor(fogDensity) as N).max((exponentialHeightFogFactor(groundFogDensity, groundFogHeight) as N).mul(fogDrift()).clamp(0, 1)));
+// + radial range fog (M6): everything is fully fogged before the streamed chunk ring ends (>= 96 m), so chunks never
+// pop in visibly; view-z fog alone leaves the screen edges at ~0.7 of that distance
+const fogNear = uniform(70), fogFar = uniform(98);
+scene.fogNode = fog(fogColor, (densityFogFactor(fogDensity) as N).max((exponentialHeightFogFactor(groundFogDensity, groundFogHeight) as N).mul(fogDrift()).clamp(0, 1))
+  .max(smoothstep(fogNear, fogFar, (positionWorld as N).distance(cameraPosition))));
 // sky: fog colour fading to a slightly lighter, cooler top
 scene.backgroundNode = (mix as N)(fogColor, color(0xd3dad6), smoothstep(0, 0.6, normalWorld.y.max(0)));
 
@@ -87,49 +93,13 @@ scene.add(hemi);
 const env = await new HDRLoader().loadAsync(assetUrl('misty_pines_1k.hdr'));
 env.mapping = THREE.EquirectangularReflectionMapping;
 
-// --- world + physics (M4). Rebuilt in place when the seed changes (side menu > World)
-const SIZE = 160;
-let field: Field = createField(seed);
-const ground = (x: number, z: number) => groundAt(field, SIZE, x, z);
-const [physics, firstWorld, avatar] = await Promise.all([Physics.create(), buildWorld(scene, field, SIZE), loadAvatar()]);
-let world: World = firstWorld;
-const knight = avatar.object;
+// --- world + physics (M6): infinite seeded forest streamed in 32 m chunks around the knight (world/index.ts);
+// reset in place when the seed changes (side menu > World)
+const physics = await Physics.create();
 const combat = new Combat();
-const bodyOf = new Map<Collider, ReturnType<Physics['addStatic']>>();
-const _v = new THREE.Vector3(), _d = new THREE.Vector3();
-let felling!: Felling;
-
-/** a standing fir as a blade target: chops and finishers take 1 hp, other swings 0.4; the last blow fells it */
-const treeTarget = (t: TreeRef): Target => ({
-  kind: 'tree', x: t.x, z: t.z, y0: t.y, y1: t.y + 2.6, r: t.r, fx: 'chips',
-  alive: () => t.alive,
-  hit(h) {
-    t.hp -= h.strike.kind === 'chop' || h.strike.step === 2 ? 1 : 0.4;
-    if (t.hp > 0) return;
-    h.heavy = true; h.hitstop = 0.13; h.shake = 0.65;
-    const away = new THREE.Vector3(t.x - knight.position.x, 0, t.z - knight.position.z).normalize();
-    felling.fell(t, away.addScaledVector(h.dir, 0.5).normalize());
-  },
-});
-
-/** a felled tree's or smashed prop's cylinder leaves the physics world */
-function dropCollider(c: Collider) {
-  const id = bodyOf.get(c);
-  if (id) { physics.remove(id); bodyOf.delete(c); }
-}
-
-/** terrain heightfield, a static cylinder per trunk/rock collider, felling and blade targets for the current world */
-function addWorldPhysics() {
-  physics.heightfield(ground, SIZE, 'world');
-  for (const c of world.colliders) {
-    bodyOf.set(c, physics.addStatic(physics.cylinder(c.h ?? 6, c.r), _v.set(c.x, ground(c.x, c.z) - 0.6, c.z), undefined, 'world'));
-  }
-  felling = new Felling(world.root, physics, world.trees.firs, world.trees.lods, dropCollider, 'world');
-  for (const t of world.trees.trees) combat.add(treeTarget(t));
-  for (const t of world.blocks.wire(physics, dropCollider)) combat.add(t); // dummy, breakables, ruin/cart triangle colliders
-  physics.optimize();
-}
-addWorldPhysics();
+const [world, avatar] = await Promise.all([createWorld(scene, { physics, combat, player: new THREE.Vector3(), seed }), loadAvatar()]);
+const ground = world.ground;
+const knight = avatar.object;
 knight.traverse((o) => {
   const m = (o as THREE.Mesh).material as THREE.MeshStandardNodeMaterial | undefined;
   if ((o as THREE.Mesh).isMesh && m) { m.envMap = env; m.envMapIntensity = 0.8; }
@@ -137,13 +107,12 @@ knight.traverse((o) => {
 knight.position.set(0, ground(0, 0), 0);
 groundFogHeight.value = knight.position.y + 1.6;
 scene.add(knight);
-/** crows on the world's perches, deer herds in its clearings; rebuilt with the world */
-const spawnWildlife = () => buildWildlife(scene, { seed, ground, perches: world.blocks.perches, herds: world.blocks.herds, free: world.blocks.free, player: knight.position });
-let wildlife: Wildlife = await spawnWildlife();
+/** crows and deer herds of the loaded regions (the world spawns and drops them with their region) */
+const wildlife: Wildlife = world.wildlife;
 
 // --- player + cameras (M2). ?orbit = free look-dev orbit camera instead
 const character = new Character(physics, tuning.radius, tuning.height, knight.position);
-const controller = new Controller(character, SIZE / 2 - 22);
+const controller = new Controller(character);
 controller.place(0, ground(0, 0) + 0.05, 0);
 /** camera spring arm vs everything solid (trunks, rocks, felled logs, terrain) */
 const armRay = (o: THREE.Vector3, d: THREE.Vector3, len: number, pad: number) => {
@@ -153,7 +122,13 @@ const armRay = (o: THREE.Vector3, d: THREE.Vector3, len: number, pad: number) =>
 const rig = new CameraRig(camera, ground, armRay);
 rig.yaw = Math.PI / 4; // face the flower meadow
 const input = createInput(renderer.domElement);
+/** knight health, guard / parry / dodge, death + respawn: the PlayerApi the enemies get */
+const spawnAt = new THREE.Vector3();
+const player = createPlayer(controller, avatar, () => spawnAt.set(0, ground(0, 0) + 0.05, 0));
 const orbitMode = qs.has('orbit');
+/** M5: troll / bear / spiders / undead, spawned in the fog ring around the knight */
+const makeEnemies = () => createEnemies({ scene, combat, player, ground, collidersNear: (x, z, r, out) => world.collidersNear(x, z, r, out), seed });
+let enemies = await makeEnemies();
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enabled = orbitMode;
@@ -175,6 +150,10 @@ const particles = new Particles({ ground });
 const shake = new Shake();
 const impact = new ImpactFX(P, camera);
 scene.add(trail.mesh, particles.object);
+/** presentation: listens to the game bus (hits, kills, blocks, hurts, falls) and drives the pieces above + blood decals */
+const fx = createFx({ scene, camera, P, ground, shake, impact, particles, trail });
+/** music / SFX / ambience off the same bus; unlocks itself on the first click or key; silent if the audio wasn't built */
+const audio = await createAudio();
 
 // --- GUI (r187 Inspector) ------------------------------------------------------
 const gui = inspector.createParameters('Look-dev');
@@ -197,24 +176,28 @@ wf.add(worldP, 'random').name('Random seed');
 const fxf = gui.addFolder('Combat FX');
 fxf.add(shake, 'scale', 0, 1).name('camera shake');
 fxf.add(impact, 'enabled').name('impact frames');
+const combatP = { hitstop: 1 };
+fxf.add(combatP, 'hitstop', 0, 2).name('hit-stop x');
+fxf.add(player, 'god').name('god mode');
+fxf.add(fxTuning, 'splatChance', 0, 1).name('blood splats');
+fxf.add(fxTuning, 'zoomPunch', 0, 0.15).name('zoom punch');
+const af = gui.addFolder('Audio');
+for (const k of ['master', 'music', 'sfx', 'ambience'] as const) af.add(audio.params, k, 0, 1).name(k);
+af.add(audio.params, 'mute').name('mute');
 
-/** swap the world for another seed: same knight and physics instance, new terrain, forest and props */
+/** swap the world for another seed: same knight and physics instance; everything streamed is dropped and rebuilt
+ * around spawn (the world removes its own combat targets and wildlife) */
 async function regenerate(next: number) {
   if (busy) return;
   busy = true;
   try {
-    combat.clear();
-    wildlife.dispose();
-    world.dispose();
-    felling.dispose();
-    physics.clear('world');
-    bodyOf.clear();
     seed = worldP.seed = next;
-    field = createField(seed);
-    world = await buildWorld(scene, field, SIZE);
-    addWorldPhysics();
-    wildlife = await spawnWildlife();
+    fx.clear();
+    enemies.dispose();
+    await world.reset(seed);
+    enemies = await makeEnemies();
     controller.place(0, ground(0, 0) + 0.05, 0);
+    if (player.alive) avatar.revive(); // place() lands without a 'landed' event: drop any jump / plunge pose
     prevPos.copy(controller.pos);
     knight.position.copy(controller.pos);
     groundFogHeight.value = knight.position.y + 1.6;
@@ -272,6 +255,12 @@ const eye = new THREE.Vector3();
 const hilt = new THREE.Vector3(), tip = new THREE.Vector3();
 let twos = false;
 let hitStop = 0; // s left: simulation and animation freeze, camera and FX keep going
+let slowT = 0; // s left of finisher slow motion (real time)
+const ai: AvatarInput = { speed: 0, state: 'ground', jumped: false, landed: false, rolled: false, attack: false, chop: false, stance: null };
+const stance = new THREE.Vector2();
+const crowdBuf: Target[] = [];
+const isFoe = (t: Target) => t.kind === 'enemy' || t.kind === 'creature' || t.kind === 'dummy';
+const isStaggered = (t: Target) => t.kind === 'enemy' && t.staggered === true;
 const yawTo = (t: Target) => Math.atan2(t.x - controller.pos.x, t.z - controller.pos.z);
 const snap = (v: number, q: number) => Math.round(v / q) * q;
 
@@ -279,14 +268,15 @@ renderer.setAnimationLoop(() => {
   clock.update();
   const real = Math.min(clock.getDelta(), 0.1);
   const t = clock.getElapsed();
-  const dt = hitStop > 0 || busy ? 0 : real; // busy: no terrain to stand on while a new world builds
+  const dt = hitStop > 0 || busy ? 0 : real * (slowT > 0 ? 0.3 : 1) * fx.timeScale(); // busy: no terrain to stand on while a new world builds
   hitStop = Math.max(0, hitStop - real);
+  slowT = Math.max(0, slowT - real);
 
   if (orbitMode) {
     controls.autoRotate = test.stressOrbit;
     controls.autoRotateSpeed = test.orbitSpeed;
     controls.update(real);
-    const minY = field.heightAt(camera.position.x, camera.position.z) + 0.6;
+    const minY = ground(camera.position.x, camera.position.z) + 0.6;
     if (camera.position.y < minY) camera.position.y = minY;
     avatar.update(dt, { speed: 0, state: 'ground', jumped: false, landed: false, rolled: false, attack: false, chop: false }); // idle for look-dev
   } else {
@@ -295,53 +285,71 @@ renderer.setAnimationLoop(() => {
     if (input.take('toggleView')) rig.mode = rig.mode === 'third' ? 'first' : 'third';
     if (input.take('toggleTwos')) twos = !twos;
     avatar.twos = twos && rig.mode === 'third'; // first-person eye rides the head bone: keep it at 60 Hz
-    // aim: swings turn toward the closest target in front of the camera; a tree in reach turns the attack into a chop
-    const aimT = combat.aim(controller.pos, rig.yaw, 3.2, 1.3);
-    const chopT = combat.aim(controller.pos, controller.yaw, 1.6, 1.0, 'tree');
-    const attack = input.take('attack');
-    const s0 = avatar.strike();
-    if (attack && chopT && s0?.kind !== 'chop') combat.chopTarget = chopT; // a click mid-chop is ignored by the avatar: keep its tree
-    // a chop faces its own tree, not the camera aim
-    const faceT = s0?.kind === 'chop' && combat.chopTarget?.alive() ? combat.chopTarget : aimT;
+    // soft lock-on: the closest foe in front of the camera within 5 m, else anything hittable within 3.2 m.
+    // A tree in reach turns a light into a chop, a staggered enemy in reach into a finisher.
+    const foe = combat.aim(controller.pos, rig.yaw, 5, 1.2, isFoe);
+    const aimT = foe ?? combat.aim(controller.pos, rig.yaw, 3.2, 1.3);
+    const chopT = foe ? null : combat.aim(controller.pos, controller.yaw, 1.6, 1.0, 'tree'); // fighting beats chopping
+    const execT = combat.aim(controller.pos, controller.yaw, 2.6, 1.1, isStaggered);
+    const attack = input.take('attack'), heavy = input.take('heavy'), kick = input.take('kick');
+    const s0 = avatar.strike(), id0 = s0?.id ?? -1; // strike() is a shared object: keep the id, not the ref
+    // a chop / finisher faces its own target, not the camera aim
+    const faceT = (s0?.kind === 'chop' || avatar.move === 'execute') && combat.chopTarget?.alive() ? combat.chopTarget : aimT;
+    const guard = avatar.guard >= 0;
     acc += dt;
     while (acc >= STEP) {
       prevPos.copy(controller.pos);
-      rig.moveDir(input.moveX, input.moveY, wish);
+      if (player.alive) rig.moveDir(input.moveX, input.moveY, wish); else wish.set(0, 0);
       const d = avatar.drive;
-      // facing: first person = camera; attacking = the target, else the camera aim when planted, else motion
-      const face = rig.mode === 'first' ? rig.yaw
-        : d.face ? (faceT ? yawTo(faceT) : d.scale < 0.5 || wish.lengthSq() < 0.01 ? rig.yaw : null) : null;
-      controller.step(STEP, wish, input.sprint, input.take('jump'), input.take('roll'), face, d);
+      // facing: hurt = hold; first person = camera; attacking = the target, else the camera aim when planted, else motion;
+      // guarding = the target or the camera (strafe and backpedal instead of turning away)
+      const face = d.lock ? controller.yaw : rig.mode === 'first' ? rig.yaw
+        : d.face ? (faceT ? yawTo(faceT) : d.scale < 0.5 || wish.lengthSq() < 0.01 ? rig.yaw : null)
+        : guard ? (aimT ? yawTo(aimT) : rig.yaw) : null;
+      const jump = input.take('jump'), roll = input.take('roll');
+      controller.step(STEP, wish, input.sprint && !guard, jump && !d.lock, roll && !d.lock, face, d);
       physics.step(STEP);
       ev.jumped ||= controller.jumped; ev.landed ||= controller.landed; ev.rolled ||= controller.rolled;
       acc -= STEP;
     }
     knight.position.lerpVectors(prevPos, controller.pos, acc / STEP); // render-interpolated
-    knight.rotation.y = controller.yaw;
-    knight.visible = rig.mode === 'third';
-    avatar.update(dt, { speed: controller.speed, state: controller.state, ...ev, attack, chop: !!chopT });
+    knight.rotation.y = controller.yaw; // first person keeps the body (the avatar collapses only the head)
+    const cy = Math.cos(controller.yaw), sy = Math.sin(controller.yaw);
+    stance.set(controller.vel.x * cy - controller.vel.z * sy, controller.vel.x * sy + controller.vel.z * cy); // knight-local: x left, y forward
+    let crowd = 0;
+    for (const c of combat.near(controller.pos.x, controller.pos.z, 3.5, crowdBuf)) if (isFoe(c)) crowd++;
+    const alive = player.alive;
+    ai.speed = controller.speed; ai.state = controller.state;
+    ai.jumped = ev.jumped; ai.landed = ev.landed; ai.rolled = ev.rolled;
+    ai.attack = attack && alive; ai.heavy = heavy && alive; ai.kick = kick && alive; ai.block = input.block && alive;
+    ai.chop = !!chopT; ai.execute = !!execT; ai.sprint = input.sprint; ai.crowd = crowd;
+    ai.reach = aimT ? Math.hypot(aimT.x - controller.pos.x, aimT.z - controller.pos.z) - aimT.r : Infinity;
+    ai.stance = guard ? stance : null; ai.firstPerson = rig.mode === 'first';
+    avatar.update(dt, ai);
+    // a finisher / chop binds its target on the frame the move starts (buffered and chained presses fire frames later)
+    const s1 = avatar.strike();
+    if (s1 && s1.id !== id0) { if (s1.attack === 'execute') combat.chopTarget = execT; else if (s1.kind === 'chop') combat.chopTarget = chopT; }
     ev.jumped = ev.landed = ev.rolled = false;
+    player.update(real);
+    rig.push = avatar.move === 'execute' ? 1 : 0; // finisher: camera pushes in
 
-    // --- combat: swept blade -> hits -> hit-stop, shake, impact frame, particles
+    // --- combat: swept blade / kick cone / slam radius -> hits -> hit-stop, shake, impact frame, particles
     knight.updateMatrixWorld(true);
     avatar.blade(hilt, tip);
     const strike = avatar.strike();
-    trail.push(hilt, tip, !!strike?.active && strike.kind === 'swing' && rig.mode === 'third', t);
-    for (const h of combat.update(strike, hilt, tip, controller.pos)) {
-      hitStop = Math.max(hitStop, h.hitstop);
-      shake.add(h.shake);
-      impact.hit(h.point, h.heavy);
-      // stopgap until fx adds blood / feathers particles
-      particles.emit(h.target.fx === 'blood' || h.target.fx === 'feathers' ? 'chips' : h.target.fx, h.point, _d.copy(h.dir).negate().setY(0.6).normalize(), h.heavy ? 26 : 14);
-      particles.emit('dust', h.point, _d.set(0, 1, 0), h.heavy ? 6 : 2);
-      wildlife.alarm(h.point, !h.target.alive() ? 30 : h.heavy ? 18 : 10); // a falling tree or smashed prop carries furthest
-      if (h.target.kind === 'tree') particles.emit('needles', _v.set(h.target.x, h.target.y0 + 4, h.target.z), _d.set(0, -1, 0), h.heavy ? 60 : 18);
+    trail.push(hilt, tip, !!strike?.active && strike.hit === 'blade' && rig.mode === 'third', t);
+    // FX / audio react to combat's own 'hit' event; here only the simulation side: hit-stop, finisher slow-mo, alarm
+    for (const h of combat.update(strike, hilt, tip, controller.pos, controller.yaw)) {
+      const kill = !h.target.alive();
+      hitStop = Math.max(hitStop, Math.max(h.hitstop, fx.hitstopFor(h.weight ?? (h.heavy ? 1 : 0.4), kill)) * combatP.hitstop);
+      if (h.strike.attack === 'execute') slowT = 0.7; // after the freeze, a beat of slow motion
+      wildlife.alarm(h.point, kill ? 30 : h.heavy ? 18 : 10); // a falling tree or smashed prop carries furthest
     }
     rig.update(real, knight.position, rig.mode === 'first' ? avatar.head(eye) : null, input.sprint && controller.speed > 5);
     shake.apply(camera, real, t);
+    audio.update(camera, real);
   }
-  particles.update(dt);
-  impact.update(real);
+  fx.update(dt, real);
 
   // shadow frustum follows the knight, snapped to shadow texels so edges don't crawl
   const texel = (2 * SHADOW_HALF) / sun.shadow.mapSize.x;
@@ -354,7 +362,7 @@ renderer.setAnimationLoop(() => {
   P.camSpeed.value = THREE.MathUtils.lerp(P.camSpeed.value, real > 0 ? ang / real : 0, 0.25);
   prevFwd.copy(fwd);
 
-  if (!busy) { world.update(t, dt, camera); wildlife.update(t, dt, camera); }
+  if (!busy) { world.update(t, dt, camera, knight.position); wildlife.update(t, dt, camera); if (!orbitMode) enemies.update(t, dt, camera); }
   pipeline.render();
 
   fpsAcc += real; fpsFrames++;
@@ -364,11 +372,13 @@ renderer.setAnimationLoop(() => {
       `${backend} | ${onIGPU ? `<span class="bad">${gpu} (iGPU: enable chrome://flags/#force-high-performance-gpu)</span>` : gpu}\n` +
       `${fps.toFixed(0)} fps | ${renderer.domElement.width}x${renderer.domElement.height} | kuwahara ${P.quality} @${P.scale} | seed ${seed}\n` +
       (busy ? `building world ${seed}...\n` : '') +
-      (orbitMode ? '' : `${input.locked() ? 'WASD move | Shift sprint | Space jump | Ctrl/C roll | LMB attack | V 1st/3rd | T on-twos | Esc release mouse' : 'click the view to control the knight'}
+      (orbitMode ? '' : `${input.locked() ? 'WASD move | Shift sprint | Space jump | Ctrl/C roll | LMB attack (hold: heavy) | E heavy | F kick | RMB/Q guard | V 1st/3rd | T on-twos | Esc release mouse' : 'click the view to control the knight'}
 `) +
       `gpu ${renderer.info.render.timestamp ? renderer.info.render.timestamp.toFixed(1) + ' ms' : 'n/a'} | draws ${renderer.info.render.drawCalls} | tris ${(renderer.info.render.triangles / 1e3).toFixed(0)}k | cam ${P.camSpeed.value.toFixed(2)} rad/s`;
   }
 });
 
 // dev handle for console tuning: dbg.P.ca.value = 0 etc.
-Object.assign(window, { dbg: { P, rebuild, camera, controls, scene, renderer, fogDensity, groundFogDensity, groundFogHeight, fogColor, sun, rim, controller, rig, knight, avatar, hemi, physics, combat, regenerate, get world() { return world; }, get wildlife() { return wildlife; } } });
+Object.assign(window, { dbg: { P, rebuild, camera, controls, scene, renderer, fogDensity, groundFogDensity, groundFogHeight, fogColor, sun, rim, controller, rig, knight, avatar, hemi, physics, combat, regenerate, world, get worldStats() { return world.stats(); }, fogNear, fogFar, get wildlife() { return wildlife; } } });
+// combat test hooks: dbg.input.press('attack' | 'heavy' | 'kick' | 'block' | 'jump' | 'roll'), dbg.input.hold('block', true), dbg.input.move(0, 1)
+Object.assign((window as unknown as { dbg: object }).dbg, { player, input, comboSelfCheck, fx, fxSelfCheck, fxTuning, enemiesSelfCheck, audio, audioSelfCheck, get enemies() { return enemies; } });

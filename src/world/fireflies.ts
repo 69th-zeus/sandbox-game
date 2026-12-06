@@ -3,9 +3,7 @@ import {
   instancedBufferAttribute, vec3, vec4, color, mix, step, sin, cos, time, uv, cameraPosition, cameraViewMatrix, smoothstep, mrt,
   packNormalToRGB, vertexStage, uniform,
 } from 'three/tsl';
-import { rng, type Field } from './height';
-import { groundAt } from './terrain';
-import type { WorldPart } from './index';
+import { ChunkBuffer } from './lod';
 import type { N } from '../painterly/types';
 
 /** Look-dev knobs (TSL uniforms, live-tweakable). */
@@ -16,38 +14,19 @@ export const fireflies = {
   fadeDensity: uniform(0.035),
 };
 
-const COUNT = 900;
+const CAPACITY = 1200; // motes in the 5x5 chunks around the knight (scatter.ts: ~30 per chunk + the spawn swarm)
 
 /**
  * Instanced camera-facing sprites (r187: Sprite.count + SpriteNodeMaterial, positionNode = per-instance centre).
  * Motion and twinkle are pure vertex shader: static per-instance base + randoms, animated by `time`.
  */
-export function buildFireflies(scene: THREE.Object3D, field: Field, size: number): WorldPart {
-  const r = rng(field.seed + 201);
-  const base = new Float32Array(COUNT * 4); // xyz anchor, w size (m)
-  const rnd = new Float32Array(COUNT * 4);
-  const R = size * 0.45;
-  for (let i = 0; i < COUNT; i++) {
-    let x = 0, z = 0;
-    if (i < COUNT * 0.15) {
-      // over the hero flower patch in front of the knight
-      const a = -0.3 + r() * 2.1, d = 3 + r() * 9;
-      x = Math.cos(a) * d; z = Math.sin(a) * d;
-    } else {
-      // 55% over flower patches (rejection sampled), the rest drifting anywhere in the forest air
-      const wantFlowers = r() < 0.55;
-      for (let tries = 0; tries < 40; tries++) {
-        const a = r() * Math.PI * 2, d = Math.sqrt(r()) * R;
-        x = Math.cos(a) * d; z = Math.sin(a) * d;
-        if (!wantFlowers || field.flowersAt(x, z) > 0.3) break;
-      }
-    }
-    base.set([x, groundAt(field, size, x, z) + 0.7 + Math.pow(r(), 1.6) * 2, z, 0.05 + r() * 0.06], i * 4);
-    rnd.set([r(), r(), r(), r()], i * 4);
-  }
-
-  const b: N = instancedBufferAttribute(new THREE.InstancedBufferAttribute(base, 4));
-  const q: N = instancedBufferAttribute(new THREE.InstancedBufferAttribute(rnd, 4));
+/** Instanced camera-facing sprites (r187: Sprite.count + SpriteNodeMaterial, positionNode = per-instance centre).
+ * Motion and twinkle are pure vertex shader; the world fills base (xyz anchor, size) + randoms per chunk. */
+export function buildFireflies(scene: THREE.Object3D) {
+  const baseA = new THREE.InstancedBufferAttribute(new Float32Array(CAPACITY * 4), 4);
+  const rndA = new THREE.InstancedBufferAttribute(new Float32Array(CAPACITY * 4), 4);
+  const b: N = instancedBufferAttribute(baseA);
+  const q: N = instancedBufferAttribute(rndA);
   const t: N = time.mul(fireflies.speed);
   const TAU = 6.2832;
   // slow lissajous drift (~1.5 m) plus a small fast wobble
@@ -83,9 +62,9 @@ export function buildFireflies(scene: THREE.Object3D, field: Field, size: number
   mat.mrtNode = mrt({ normal: vec4(packNormalToRGB(upView), 0), mask: vec4(1, 1, 0, alpha) });
 
   const sprites = new THREE.Sprite(mat);
-  sprites.count = COUNT;
+  sprites.count = 0;
   sprites.frustumCulled = false;
   sprites.name = 'fireflies';
   scene.add(sprites);
-  return {};
+  return new ChunkBuffer([baseA, rndA], (n) => (sprites.count = n));
 }

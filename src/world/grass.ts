@@ -1,13 +1,11 @@
 import * as THREE from 'three/webgpu';
 import {
   attribute, positionGeometry, positionLocal, cameraPosition, smoothstep, mix, vec3, float, color,
-  hash, instanceIndex, vertexStage, normalViewGeometry, uniform,
+  vec2, sin, vertexStage, normalViewGeometry, uniform,
 } from 'three/tsl';
-import { hash2, rng, type Field } from './height';
-import type { WorldPart } from './index';
+import { rng } from './height';
 import { windSway, cloudShade } from './wind';
-import { groundAt, trails } from './terrain';
-import type { Collider } from '../game/controller';
+import { ChunkBuffer } from './lod';
 import { painterlyMaterial } from '../painterly/material';
 import type { N } from '../painterly/types';
 
@@ -15,13 +13,13 @@ import type { N } from '../painterly/types';
 export const grass = {
   /** tip sway in clump-heights per unit of windSway */
   sway: uniform(0.4),
-  /** clumps shrink into their root between these camera distances (m) */
-  fadeStart: uniform(55),
-  fadeEnd: uniform(70),
+  /** clumps shrink into their root between these camera distances (m); gone before the 5x5 chunk ring ends (>= 64 m) */
+  fadeStart: uniform(48),
+  fadeEnd: uniform(62),
 };
 
 const BLADES = 11;
-const CELL = 0.75; // jittered-grid spacing (m); ~45k candidates on a 160 m patch before forest thinning
+const CAPACITY = 40000; // clumps in the 5x5 chunks around the knight (scatter.ts: ~31-34k)
 
 /**
  * One clump: BLADES chunky single-triangle spikes leaning outward, height normalised to 1
@@ -57,46 +55,11 @@ function clumpGeometry(seed: number) {
   return g;
 }
 
-/** @param clear footprints (camps, ruins) where grass thins out so props on the ground stay readable */
-export function buildGrass(scene: THREE.Object3D, field: Field, size: number, clear: Collider[] = []): WorldPart {
-  const seed = field.seed;
-  const half = size / 2;
-  const cells = Math.floor(size / CELL);
-
-  // scatter: one candidate per jittered cell, thinned under dense forest, taller in clearings
-  const found: { x: number; y: number; z: number; s: number; yaw: number; w: number }[] = [];
-  const trail = trails(seed); // same dirt trails the terrain paints and trees avoid
-  // ponytail: M1 fixed patch, so density is concentrated around the origin (the reel reads as a carpet);
-  // the camera-following field in M6 replaces this
-  const NEAR_R = 24, NEAR_CELL = 0.42;
-  const nearCells = Math.floor((2 * NEAR_R) / NEAR_CELL);
-  const passes: [number, number, number, number][] = [[cells, CELL, -half, 0], [nearCells, NEAR_CELL, -NEAR_R, 1]];
-  for (const [n, cell, x0, near] of passes) for (let i = 0; i < n; i++) {
-    for (let j = 0; j < n; j++) {
-      const hs = seed + near * 1000;
-      const x = x0 + (i + hash2(i, j, hs + 11)) * cell;
-      const z = x0 + (j + hash2(i, j, hs + 12)) * cell;
-      if ((Math.hypot(x, z) < NEAR_R) !== (near === 1)) continue;
-      const f = field.forestAt(x, z);
-      let keep = (1 - 0.8 * THREE.MathUtils.smoothstep(f, 0.35, 0.85)) * (1 - 0.9 * trail(x, z));
-      for (const c of clear) keep *= 0.15 + 0.85 * THREE.MathUtils.smoothstep(Math.hypot(c.x - x, c.z - z), c.r * 0.6, c.r);
-      if (hash2(i, j, hs + 13) > keep) continue;
-      found.push({
-        x, z,
-        // groundAt, not heightAt: the terrain dips 10 m in the outer 20 m band and grass would float there
-        y: groundAt(field, size, x, z) - 0.03, // sink a little so slopes don't show floating roots
-        s: (0.35 + 0.35 * hash2(i, j, hs + 14)) * (1.2 - 0.45 * f),
-        yaw: hash2(i, j, hs + 15) * Math.PI * 2,
-        w: 0.8 + 0.5 * hash2(i, j, hs + 16),
-      });
-    }
-  }
-  // ponytail: near-to-far order so early-z rejects hidden clumps; assumes the camera stays near the origin (true for M1's fixed patch)
-  found.sort((a, b) => a.x * a.x + a.z * a.z - (b.x * b.x + b.z * b.z));
-
-  const geo = clumpGeometry(seed + 17);
-  const roots = new Float32Array(found.length * 4);
-  geo.setAttribute('aRoot', new THREE.InstancedBufferAttribute(roots, 4)); // xyz root, w height (m)
+/** Grass clumps of the chunks near the knight, one instanced draw; the world fills the buffer (matrices + roots). */
+export function buildGrass(scene: THREE.Object3D) {
+  const geo = clumpGeometry(17); // ponytail: one clump shape for every seed
+  const roots = new THREE.InstancedBufferAttribute(new Float32Array(CAPACITY * 4), 4); // xyz root, w height (m)
+  geo.setAttribute('aRoot', roots);
 
   const mat = painterlyMaterial({ color: 0x334028, brushStrength: 0, rim: 0, roughness: 0.95, side: THREE.DoubleSide }); // rim 0: dome normals + rim = frosted grass
   const aRoot: N = attribute('aRoot', 'vec4');
@@ -104,7 +67,8 @@ export function buildGrass(scene: THREE.Object3D, field: Field, size: number, cl
   const h: N = positionGeometry.y; // 0 at the root, 1 at the tallest tip
 
   // colour, all per-vertex: dull green roots -> yellow-olive tips, per-clump hue, darker at the base (fake AO)
-  const rnd: N = hash(instanceIndex);
+  // per-clump hue from the root, not the instance index: indices reshuffle whenever the chunk buffer is rebuilt
+  const rnd: N = sin(root.xz.dot(vec2(12.9898, 78.233))).mul(43758.5453).fract();
   const base = mix(color(0x34521f), color(0x456a26), rnd);
   const tip = mix(color(0x9cbd4a), color(0xc2c65a), rnd);
   mat.colorNode = (vertexStage((mix as N)(base, tip, h.pow(1.4)).mul(h.mul(0.55).add(0.45))) as N).mul(cloudShade());
@@ -116,18 +80,12 @@ export function buildGrass(scene: THREE.Object3D, field: Field, size: number, cl
   const sway: N = windSway(root.xz).mul(h.mul(h).mul(aRoot.w).mul(grass.sway).mul(fade));
   mat.positionNode = root.add(positionLocal.sub(root).mul(fade)).add(vec3(sway.x, 0, sway.y));
 
-  const mesh = new THREE.InstancedMesh(geo, mat, found.length);
-  const m = new THREE.Matrix4();
-  const sc = new THREE.Vector3();
-  found.forEach((c, k) => {
-    m.makeRotationY(c.yaw).scale(sc.set(c.s * c.w, c.s, c.s * c.w)).setPosition(c.x, c.y, c.z);
-    mesh.setMatrixAt(k, m);
-    roots.set([c.x, c.y, c.z, c.s], k * 4);
-  });
-  mesh.frustumCulled = false; // one mesh spans the whole patch and is displaced in the vertex shader
+  const mesh = new THREE.InstancedMesh(geo, mat, CAPACITY);
+  mesh.count = 0;
+  mesh.frustumCulled = false; // spans the chunks around the knight and is displaced in the vertex shader
   mesh.castShadow = false;
   mesh.receiveShadow = true;
   mesh.name = 'grass';
   scene.add(mesh);
-  return {};
+  return new ChunkBuffer([mesh.instanceMatrix, roots], (n) => (mesh.count = n));
 }

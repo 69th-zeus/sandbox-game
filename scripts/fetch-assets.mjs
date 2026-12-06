@@ -19,6 +19,13 @@ const CLIPS = [
   'jump-start', 'jump-air', 'jump-land', 'roll', 'dodge-back', 'dodge-left', 'dodge-right',
   'sword-regular-a', 'sword-regular-a-rec', 'sword-regular-b', 'sword-regular-b-rec', 'sword-regular-c',
   'sword-block', 'hit-chest', 'hit-knockback', 'death-a', 'chop-tree',
+  // M5 / combat variety: knight moves
+  'sword-attack', 'sword-attack-rm', 'sword-dash-rm', 'sword-attack-air-vertical', 'jump-attack', 'sword-regular-combo',
+  'sword-regular-c-rm', 'one-hand-slash-combo', 'two-handed-horizontal-swing', 'two-handed-overhead-slam',
+  'attack-ground-pound', 'kick-front', 'kick-spin', 'spear-thrust', 'dagger-stab', 'shield-dash-rm', 'weapon-draw',
+  'weapon-block', 'land-three-point', 'hit-head', 'death-b',
+  // undead soldier enemy (retargeted)
+  'zombie-walk', 'zombie-run', 'zombie-idle', 'zombie-scratch', 'zombie-yell', 'zombie-rise', 'death-c', 'death-d', 'death-spin-rm',
 ];
 
 let bytes = 0;

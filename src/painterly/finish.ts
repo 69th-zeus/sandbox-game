@@ -7,7 +7,7 @@ import {
 import type { N } from './types';
 
 /** 2D value noise in [0,1). `p` must stay >= 0 (float -> uint cast). `seed` re-rolls the whole field. */
-function vnoise(p: N, seed: N = 0): N {
+export function vnoise(p: N, seed: N = 0): N {
   const i: N = floor(p);
   const f: N = fract(p);
   const u = f.mul(f).mul(f.mul(-2).add(3));
@@ -155,6 +155,8 @@ export interface ImpactOptions {
   speedLines: N;
   /** vec2 focus in screenUV (y down) */
   center: N;
+  /** frame look: 0 ink on cream, 1 negative (cream on ink), 2 crimson on bone */
+  style?: N;
 }
 
 const LINES = 96; // angular cells round the focus
@@ -166,9 +168,14 @@ const LINES = 96; // angular cells round the focus
  */
 export function impactFrame(input: N, o: ImpactOptions): N {
   const ink = vec3(0.07, 0.06, 0.06), wash = vec3(0.95, 0.93, 0.87); // display-space ink and paper cream
-  // impact frame: manga two-tone, ink where the frame is dark (knight, trunks, shadow), wash elsewhere
+  // style: 1 swaps ink and wash (negative frame), 2 swaps the ink for dried-blood crimson
+  const s: N = o.style ?? float(0);
+  const neg = step(0.5, s).mul(step(s, 1.5)), red = step(1.5, s);
+  const inkC = mix(ink, vec3(0.36, 0.03, 0.025), red);
+  const lo = mix(inkC, wash, neg), hi = mix(wash, inkC, neg); // dark-side and light-side tones of the frame
+  // impact frame: manga two-tone, `lo` where the frame is dark (knight, trunks, shadow), `hi` elsewhere
   const tone = luminance(input.rgb).sub(0.33).mul(16).clamp(0, 1);
-  let c: N = mix(input.rgb, mix(ink, wash, tone), o.impact);
+  let c: N = mix(input.rgb, mix(lo, hi, tone), o.impact);
 
   // speed lines: random-width wedges converging on the hit, re-rolled at 30 fps; the centre stays clear
   // 1 unit = screen height; the 1e-5 nudge keeps atan2(0, 0) (undefined, maybe NaN) off the exact focus pixel
@@ -183,6 +190,28 @@ export function impactFrame(input: N, o: ImpactOptions): N {
   const line = halfW.sub(fract(a).sub(0.5).abs()).mul(pxPerCell).clamp(0, 1).mul(step(0.25, h1)); // 1 px soft edge
   const r0 = h2.mul(0.3).add(0.22).add(o.speedLines.oneMinus().mul(0.45)); // per-line start radius, retreats as it fades
   const alpha = line.mul(r.sub(r0).div(0.15).clamp(0, 1)).mul(o.speedLines).mul(0.9);
-  c = mix(c, mix(wash, ink, o.impact), alpha); // cream streaks over colour, ink streaks over the impact frame
+  c = mix(c, mix(wash, lo, o.impact), alpha); // cream streaks over colour, dark-side streaks over the impact frame
+  return vec4(c, input.a);
+}
+
+export interface PulseOptions {
+  /** 0..1 ragged dark-red screen edge (player hurt, kills) */
+  hurt: N;
+  /** 0..1 desaturation */
+  desat: N;
+}
+
+/**
+ * Hurt / kill pulse, crisp (after Kuwahara), display-referred. Returns the input unchanged at 0, 0.
+ * ponytail: always evaluated (one value noise + ~20 ALU/px); gate with If() if it ever shows in the GPU timings.
+ */
+export function bloodPulse(input: N, o: PulseOptions): N {
+  let c: N = mix(input.rgb, vec3(luminance(input.rgb)), o.desat);
+  const p = screenUV.mul(screenSize.div(screenSize.y)); // aspect-correct, 1 unit = screen height
+  const d = screenUV.sub(0.5).length().mul(Math.SQRT2); // 0 centre, 1 corner
+  const ragged = d.add(vnoise(p.mul(5).add(3)).sub(0.5).mul(0.3)); // painterly, uneven edge
+  const edge = smoothstep(0.5, 1.05, ragged).mul(o.hurt);
+  // darken toward clotted red rather than tint pink: multiply, then a little deep-red lift
+  c = mix(c, c.mul(vec3(0.5, 0.06, 0.05)).add(vec3(0.1, 0, 0)), edge);
   return vec4(c, input.a);
 }

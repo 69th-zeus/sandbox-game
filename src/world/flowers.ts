@@ -1,11 +1,9 @@
 import * as THREE from 'three/webgpu';
 import {
-  attribute, positionGeometry, positionLocal, vec3, vec4, mrt, sin, step, time, hash, instanceIndex, vertexStage, uniform,
+  attribute, positionGeometry, positionLocal, vec3, vec4, mrt, sin, step, time, vertexStage, uniform,
 } from 'three/tsl';
-import { hash2, rng, type Field } from './height';
-import type { WorldPart } from './index';
 import { windSway } from './wind';
-import { groundAt } from './terrain';
+import { ChunkBuffer } from './lod';
 import { painterlyMaterial } from '../painterly/material';
 import type { N } from '../painterly/types';
 
@@ -18,7 +16,7 @@ export const flowers = {
 };
 
 const STEM_H = 0.5; // metres at instance scale 1; heads must clear grass tips (~0.45 m typical, 0.84 m max)
-const MAX_FLOWERS = 3000;
+const CAPACITY = 5000; // flowers in the 7x7 chunks around the knight (scatter.ts: ~3.7k)
 
 /**
  * One flower: 3-sided stem + 6 faceted kite petals (raised centre ridge) cupped upward + a small bud.
@@ -82,40 +80,8 @@ function flowerGeometry() {
   return g;
 }
 
-export function buildFlowers(scene: THREE.Object3D, field: Field, size: number): WorldPart {
-  const seed = field.seed;
-  const half = size / 2;
-  const r = rng(seed + 101);
-  const spots: [number, number][] = [];
-
-  // hero patch: 3-12 m from the knight on the +x/+z side (the default camera side), clumped in 2 m blobs
-  for (let x = -3; x <= 13; x += 0.35) {
-    for (let z = -3; z <= 13; z += 0.35) {
-      const px = x + (r() - 0.5) * 0.35, pz = z + (r() - 0.5) * 0.35;
-      const d = Math.hypot(px, pz), ang = Math.atan2(pz, px);
-      const ring = THREE.MathUtils.smoothstep(d, 3, 4) * (1 - THREE.MathUtils.smoothstep(d, 10, 12));
-      const wedge = THREE.MathUtils.smoothstep(ang, -0.45, -0.1) * (1 - THREE.MathUtils.smoothstep(ang, 1.65, 2.0));
-      const blob = hash2(Math.floor(px / 2), Math.floor(pz / 2), seed + 102);
-      if (r() < ring * wedge * (0.06 + 0.3 * blob)) spots.push([px, pz]); // sparse: seen edge-on past a crest, dense patches stack into one glowing stripe
-    }
-  }
-
-  // field patches from flowersAt: jittered cells, each kept cell grows a small cluster of 1-3
-  const CELL = 1.6;
-  const cells = Math.floor(size / CELL);
-  for (let i = 0; i < cells && spots.length < MAX_FLOWERS; i++) {
-    for (let j = 0; j < cells && spots.length < MAX_FLOWERS; j++) {
-      const x = -half + (i + hash2(i, j, seed + 103)) * CELL;
-      const z = -half + (j + hash2(i, j, seed + 104)) * CELL;
-      const p = field.flowersAt(x, z);
-      if (hash2(i, j, seed + 105) > p * p * 0.5) continue;
-      const k = 1 + Math.floor(r() * 3);
-      for (let n = 0; n < k; n++) spots.push([x + (r() - 0.5) * 0.7, z + (r() - 0.5) * 0.7]);
-      // ponytail: hitting MAX_FLOWERS stops the scan early (the +x edge of the patch goes bare); seeds 1/2/7 land ~2.1-2.2k so it never triggers yet
-    }
-  }
-  const count = Math.min(spots.length, MAX_FLOWERS);
-
+/** Blue flowers of the loaded chunks, one instanced draw; the world fills the matrices (scatter.ts places them). */
+export function buildFlowers(scene: THREE.Object3D) {
   const mat = painterlyMaterial({
     color: 0xffffff, color2: 0xc8d8ff, jitter: 0.35, vertexColors: true,
     brushStrength: 0, roughness: 0.18, metalness: 0.1,
@@ -123,8 +89,9 @@ export function buildFlowers(scene: THREE.Object3D, field: Field, size: number):
   });
   const glow: N = attribute('aGlow', 'float');
   const vcol: N = attribute('color', 'vec3');
-  // per-flower pulse 0.45..1, phase from the instance index (never drops out: flowers are the scene's only vivid colour)
-  const pulse: N = vertexStage(sin(time.mul(flowers.pulseSpeed).add(hash(instanceIndex).mul(6.2832))).mul(0.275).add(0.725));
+  // per-flower pulse 0.45..1, phase per instance (aPhase: indices reshuffle when the chunk buffer is rebuilt); never drops out:
+  // flowers are the scene's only vivid colour
+  const pulse: N = vertexStage(sin(time.mul(flowers.pulseSpeed).add(attribute('aPhase', 'float').mul(6.2832))).mul(0.275).add(0.725));
   mat.emissiveNode = (mat.emissiveNode as N).add(vcol.mul(glow).mul(pulse).mul(flowers.glow));
   // selective bloom on petals only (painterly's bloom:1 would also bloom the stems)
   mat.mrtNode = mrt({ mask: vec4(step(0.01, glow).mul(0.5), 0, 0, 1) });
@@ -133,22 +100,14 @@ export function buildFlowers(scene: THREE.Object3D, field: Field, size: number):
   const sway: N = windSway(positionLocal.xz).mul(hn.mul(hn).mul(flowers.sway));
   mat.positionNode = positionLocal.add(vec3(sway.x, 0, sway.y));
 
-  const mesh = new THREE.InstancedMesh(flowerGeometry(), mat, count);
-  const m = new THREE.Matrix4();
-  const q = new THREE.Quaternion();
-  const e = new THREE.Euler();
-  const sc = new THREE.Vector3();
-  const p = new THREE.Vector3();
-  for (let k = 0; k < count; k++) {
-    const [x, z] = spots[k];
-    e.set((r() - 0.5) * 0.25, r() * Math.PI * 2, (r() - 0.5) * 0.25);
-    const s = 1.15 + r() * 0.55; // heads at 0.55-0.85 m: clear the grass tips or they read as blue speckle haze
-    m.compose(p.set(x, groundAt(field, size, x, z) - 0.02, z), q.setFromEuler(e), sc.set(s, s, s));
-    mesh.setMatrixAt(k, m);
-  }
+  const geo = flowerGeometry();
+  const phase = new THREE.InstancedBufferAttribute(new Float32Array(CAPACITY), 1);
+  geo.setAttribute('aPhase', phase);
+  const mesh = new THREE.InstancedMesh(geo, mat, CAPACITY);
+  mesh.count = 0;
   mesh.frustumCulled = false;
   mesh.castShadow = false;
   mesh.name = 'flowers';
   scene.add(mesh);
-  return {};
+  return new ChunkBuffer([mesh.instanceMatrix, phase], (n) => (mesh.count = n));
 }

@@ -7,6 +7,8 @@ export interface ImpactParams {
   impact: { value: number };
   speedLines: { value: number };
   impactCenter: { value: THREE.Vector2 };
+  /** frame look: 0 ink on cream, 1 negative (cream on ink), 2 crimson on bone (finish.ts impactFrame) */
+  impactStyle?: { value: number };
 }
 
 /** Drives the pipeline's impact-frame / speed-line uniforms (createPipeline params). */
@@ -23,21 +25,33 @@ export class ImpactFX {
 
   constructor(private params: ImpactParams, private camera: THREE.Camera) {}
 
-  /** heavy -> impact frame + speed lines; light -> brief speed lines only */
-  hit(worldPos: THREE.Vector3, heavy: boolean): void {
-    if (!this.enabled) return;
+  /**
+   * heavy -> impact frame + speed lines; light -> brief speed lines only.
+   * @param style frame look (see ImpactParams.impactStyle), latched when the frame starts
+   * @param lines speed-line peak override 0..1 (0 = none); default 1 heavy / 0.55 light
+   * @param linesDur speed-line fade time override, s
+   * @returns whether an impact frame actually started (false when off or held back by the 3 flashes/s cap)
+   */
+  hit(worldPos: THREE.Vector3, heavy: boolean, style = 0, lines?: number, linesDur?: number): boolean {
+    if (!this.enabled) return false;
     const v = this.v.copy(worldPos).project(this.camera);
     // screenUV convention (y down); behind the camera -> screen centre
     if (v.z > 1) this.params.impactCenter.value.set(0.5, 0.5);
     else this.params.impactCenter.value.set(THREE.MathUtils.clamp(v.x * 0.5 + 0.5, 0, 1), THREE.MathUtils.clamp(0.5 - v.y * 0.5, 0, 1));
 
-    this.linesPeak = Math.max(heavy ? 1 : 0.55, this.params.speedLines.value);
-    this.linesLeft = this.linesDur = heavy ? 0.18 : 0.12;
+    const peak = lines ?? (heavy ? 1 : 0.55);
+    if (peak > 0) {
+      this.linesPeak = Math.max(peak, this.params.speedLines.value);
+      this.linesLeft = this.linesDur = linesDur ?? (heavy ? 0.18 : 0.12);
+    }
     if (heavy && this.t - this.recent[0] >= 1) {
       this.recent.shift();
       this.recent.push(this.t);
       this.frameLeft = FRAME_S;
+      if (this.params.impactStyle) this.params.impactStyle.value = style;
+      return true;
     }
+    return false;
   }
 
   /** Animates the uniforms back to 0. Pass real (unscaled) dt: hitstop dt = 0 would hold the frame. */

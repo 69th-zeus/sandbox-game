@@ -45,3 +45,23 @@ Third-party assets used at runtime (built into `public/assets/` by `scripts/buil
 - Poly Haven (https://polyhaven.com): rock_moss_set_01, rock_moss_set_02, tree_stump_01, dead_tree_trunk, fern_02, forest_leaves_02, leafy_grass, dirt_floor, misty_pines HDRI.
 - Mesh2Motion (https://github.com/Mesh2Motion/mesh2motion-app): human skeleton and animation clips.
 - This work is based on "CC0 フデリンドウ Gentian, Gentiana zollingeri" (https://sketchfab.com/3d-models/cc0-gentian-gentiana-zollingeri-1de59f1d1f014c7e832b0b892f5e80ec) by ffish.asia / floraZia.com (https://sketchfab.com/ffishAsia-and-floraZia) licensed under CC0-1.0 (http://creativecommons.org/publicdomain/zero/1.0/). Modified (flora/gentian: colour checker removed, decimated, LODs, re-textured, rescaled, unlit -> lit).
+
+## Audio
+
+Downloaded by `scripts/fetch-audio.mjs`, built into `public/assets/audio/` by `scripts/build-audio.mjs` (all takes trimmed or sliced, loudness-normalised and re-encoded to Ogg Vorbis).
+
+### CC BY (attribution required)
+
+- 'Memories Of Stone' by Scott Buckley - released under CC-BY 4.0. www.scottbuckley.com.au
+- 'Balefire' by Scott Buckley - released under CC-BY 4.0. www.scottbuckley.com.au (Modified: first 170 s with a fade-out.)
+- 'Juggernaut' by Scott Buckley - released under CC-BY 4.0. www.scottbuckley.com.au (Modified: last 8 s cut.)
+- Monster sounds by Michel Baradari, CC-BY 3.0, https://opengameart.org/content/15-monster-gruntpaindeath-sounds (Modified: trimmed, pitched at runtime, used for troll / undead pain and death and wildlife deaths.)
+
+### CC0 (no attribution required, thank you anyway)
+
+- Jan Schupke (Tinysized and Weapons & Apparel SFX libraries): blade clashes, whooshes, leather, buckles, boots.
+- Independent.nu (Ljudbank): hits and punches, wet squish impacts, extreme splatter, wood cracks and destruction.
+- Zane Little: wet bone breaks.
+- Joseph Sardin / BigSoundBank (https://bigsoundbank.com): forest ambience, crows, wings, deer call, body falls, punches, whooshes, bone cracks, sword cut and slide, zombie growls, grass footsteps.
+- rubberduck: 80 CC0 creature SFX (1 and 2).
+- AntumDeluge: bear growls (U.S. Fish & Wildlife Service recordings).

@@ -5,7 +5,7 @@ import { sharpen } from 'three/addons/tsl/display/SharpenNode.js';
 import { chromaticAberration } from 'three/addons/tsl/display/ChromaticAberrationNode.js';
 import { kuwahara } from './kuwahara';
 import type { N } from './types';
-import { outlines, grade, paper, impactFrame } from './finish';
+import { outlines, grade, paper, impactFrame, bloodPulse } from './finish';
 
 export type Quality = 'off' | 'generalized' | 'anisotropic';
 
@@ -13,7 +13,7 @@ const named = (n: N, name: string): N => Object.assign(n, { name });
 
 /**
  * Reel chain: Lens Distortion -> Glare -> Kuwahara -> Diamond Sharpen.
- * Ours: scene(MRT) -> bloom -> Kuwahara @scale -> RCAS -> outlines -> CA -> tonemap -> grade -> impact/speed lines -> paper.
+ * Ours: scene(MRT) -> bloom -> Kuwahara @scale -> RCAS -> outlines -> CA -> tonemap -> grade -> hurt pulse -> impact/speed lines -> paper.
  * Painted things before Kuwahara, crisp things after it: VFX (mask.b) keep the unpainted colour and get no ink.
  */
 export function createPipeline(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
@@ -54,6 +54,12 @@ export function createPipeline(renderer: THREE.WebGPURenderer, scene: THREE.Scen
     speedLines: uniform(0),
     /** projected hit point in screenUV (y down) */
     impactCenter: uniform(new THREE.Vector2(0.5, 0.5)),
+    /** impact frame look: 0 ink on cream, 1 negative, 2 crimson; driven by fx/impact.ts */
+    impactStyle: uniform(0),
+    /** 0..1 ragged dark-red screen edge (player hurt, kills); driven by fx/fx.ts */
+    hurt: uniform(0),
+    /** 0..1 desaturation pulse; driven by fx/fx.ts */
+    desat: uniform(0),
   };
 
   const scenePass = pass(scene, camera);
@@ -113,8 +119,9 @@ export function createPipeline(renderer: THREE.WebGPURenderer, scene: THREE.Scen
       mask: msk, saturation: P.saturation, contrast: P.contrast,
       shadowTint: P.shadowTint, highlightTint: P.highlightTint, flowerBoost: P.flowerBoost,
     });
-    // crisp comic juice after Kuwahara, under the paper so grain and tooth still sit on top
-    c = impactFrame(c, { impact: P.impact, speedLines: P.speedLines, center: P.impactCenter });
+    // crisp UI-ish pulses and comic juice after Kuwahara, under the paper so grain and tooth still sit on top
+    c = bloodPulse(c, { hurt: P.hurt, desat: P.desat });
+    c = impactFrame(c, { impact: P.impact, speedLines: P.speedLines, center: P.impactCenter, style: P.impactStyle });
     c = paper(c, { strength: P.paperStrength, grain: P.grain, vignette: P.vignette });
     pipeline.outputNode = c;
     pipeline.needsUpdate = true;

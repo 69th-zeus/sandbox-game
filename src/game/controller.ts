@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import type { Character } from '../physics/physics';
+import { bus } from './events';
 
 /** Vertical trunk (or rock) the knight can't walk through: becomes a static Jolt cylinder of height h (default 6 m). */
 export interface Collider { x: number; z: number; r: number; h?: number }
@@ -19,7 +20,11 @@ export type MoveState = 'ground' | 'air' | 'roll';
 const _wish = new THREE.Vector2();
 
 /** What an attack asks of the controller this step (see Avatar.drive). */
-export interface DriveInput { scale: number; push: number }
+export interface DriveInput {
+  scale: number; push: number;
+  /** airborne vertical velocity override (plunge hang / dive), null = gravity */
+  vy?: number | null;
+}
 
 /**
  * The knight's movement model (accel, sprint, roll, jump) on top of a Jolt CharacterVirtual,
@@ -40,7 +45,7 @@ export class Controller {
   private rollCool = 0;
   private airTime = 0;
 
-  constructor(private ch: Character, private bound: number) {}
+  constructor(private ch: Character) {}
 
   place(x: number, y: number, z: number) {
     this.pos.set(x, y, z);
@@ -48,6 +53,9 @@ export class Controller {
     this.state = 'ground';
     this.ch.teleport(this.pos);
   }
+
+  /** knockback: add a horizontal velocity kick (decays through the normal decel) */
+  shove(x: number, z: number) { if (this.state !== 'roll') { this.vel.x += x; this.vel.z += z; } }
 
   /** Horizontal speed, m/s. */
   get speed() { return Math.hypot(this.vel.x, this.vel.z); }
@@ -70,6 +78,7 @@ export class Controller {
       else this.rollDir.set(Math.sin(this.yaw), Math.cos(this.yaw));
       this.yaw = Math.atan2(this.rollDir.x, this.rollDir.y);
       this.rolled = true;
+      bus.emit('roll', { pos: this.pos });
     }
 
     if (this.state === 'roll') {
@@ -95,6 +104,7 @@ export class Controller {
         this.vel.y = T.jumpSpeed;
         this.state = 'air';
         this.jumped = true;
+        bus.emit('jump', { pos: this.pos });
       }
     }
 
@@ -107,20 +117,19 @@ export class Controller {
     // --- move through Jolt: gravity is ours, collision/slopes/steps are the character's
     if (this.state === 'air' || this.airTime > 0) this.vel.y -= T.gravity * dt;
     else if (!this.jumped) this.vel.y = 0;
+    if (drive.vy != null && this.state === 'air') this.vel.y = drive.vy;
     const lungeX = drive.push > 0 ? Math.sin(this.yaw) * drive.push : 0, lungeZ = drive.push > 0 ? Math.cos(this.yaw) * drive.push : 0;
     this.vel.x += lungeX; this.vel.z += lungeZ;
+    const vyIn = this.vel.y; // Jolt writes back a ground-projected velocity: remember the fall speed
     this.ch.move(dt, this.vel, this.pos);
     this.vel.x -= lungeX; this.vel.z -= lungeZ; // the lunge is per-step root motion, not momentum
-    const b = this.bound;
-    if (Math.abs(this.pos.x) > b || Math.abs(this.pos.z) > b) {
-      this.pos.x = THREE.MathUtils.clamp(this.pos.x, -b, b);
-      this.pos.z = THREE.MathUtils.clamp(this.pos.z, -b, b);
-      this.ch.teleport(this.pos);
-    }
 
     const grounded = this.ch.onGround;
     if (this.state === 'air') {
-      if (grounded && this.vel.y <= 0) { this.state = 'ground'; this.vel.y = 0; this.landed = true; this.airTime = 0; }
+      if (grounded && this.vel.y <= 0) {
+        bus.emit('land', { pos: this.pos, hard: vyIn < -9 });
+        this.state = 'ground'; this.vel.y = 0; this.landed = true; this.airTime = 0;
+      }
     } else if (!grounded) {
       this.airTime += dt; // coyote time: bumps and step-downs don't count as a fall
       if (this.airTime > T.coyote && this.state === 'ground') this.state = 'air';

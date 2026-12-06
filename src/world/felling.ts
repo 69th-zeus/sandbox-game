@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { uv, vec2, float, sin, mix, color, length, vec4 } from 'three/tsl';
+import { bus } from '../game/events';
 import type { Physics, Dyn } from '../physics/physics';
 import type { Collider } from '../game/controller';
 import type { Fir, TreeRef } from './trees';
@@ -51,12 +52,13 @@ function radiusAt(g: THREE.BufferGeometry, y: number) {
   return rs[rs.length >> 1]; // branch wood crossing the plane sits further out and is the minority
 }
 
-interface Felled { object: THREE.Object3D; id: Dyn['id'] }
+interface Felled { object: THREE.Object3D; id: Dyn['id']; group: string }
 
 /**
  * Tree felling (M4): the chopped instance disappears from its InstancedLOD, its trunk below the cut stays as a
  * stump (static collider + end-grain cap), and everything above becomes one Jolt dynamic body (convex hull of the
- * low LOD) that topples away from the swing.
+ * low LOD) that topples away from the swing. Bodies live in the tree's chunk group (M6): the world drops a chunk's
+ * tops with drop(group) and rebuilds remembered stumps with stump().
  */
 export class Felling {
   private felled: Felled[] = [];
@@ -69,7 +71,6 @@ export class Felling {
     private firs: Fir[],
     private lods: InstancedLOD[],
     private dropCollider: (c: Collider) => void,
-    private group: string,
   ) {}
 
   /** static (non-swaying) twin of a fir material: a falling trunk must not bend in model space */
@@ -83,25 +84,13 @@ export class Felling {
     return s;
   }
 
-  /** chop `t` down; dir = horizontal direction the top should fall (unit) */
-  fell(t: TreeRef, dir: THREE.Vector3) {
-    if (!t.alive) return;
-    t.alive = false;
-    this.lods[t.vi].hide(t.i);
-    this.dropCollider(t.collider);
-
-    const pos = new THREE.Vector3(), q = new THREE.Quaternion(), sc = new THREE.Vector3();
-    t.m.decompose(pos, q, sc);
-    const fir = this.firs[t.vi];
-    const cut = (SINK * sc.x + CUT) / sc.y; // model-space cut height
-    const S = new THREE.Matrix4().makeScale(sc.x, sc.y, sc.z);
-
-    // stump: a short bark cylinder + an end-grain cap, static
+  /** the stump of `t` (bark cylinder + end-grain cap, static collider in t's group); the caller removes it on unload */
+  stump(t: TreeRef) {
+    const { pos, q, sc, fir, cut, rCut } = this.cutOf(t);
     const stump = new THREE.Group();
     stump.position.copy(pos); stump.quaternion.copy(q);
-    // radii measured on the bark mesh at the cut and at ground level (model space; the fir is sunk SINK below it)
-    const bark = fir.lods[0][0].geometry;
-    const rCut = radiusAt(bark, cut) || fir.trunk * 0.8, rBase = Math.max(rCut, radiusAt(bark, (SINK * sc.x) / sc.y) || rCut);
+    // base radius measured on the bark mesh at ground level (model space; the fir is sunk SINK below it)
+    const rBase = Math.max(rCut, radiusAt(fir.lods[0][0].geometry, (SINK * sc.x) / sc.y) || rCut);
     const h = cut * sc.y, rr = rCut * sc.x;
     const sm = new THREE.Mesh(new THREE.CylinderGeometry(rr, rBase * sc.x, h, 12, 1, true).translate(0, h / 2, 0), this.still(fir.lods[0][0].material));
     sm.castShadow = sm.receiveShadow = true;
@@ -112,7 +101,30 @@ export class Felling {
     stump.add(sm, cap);
     this.root.add(stump);
     // collider stops just under the cut: the top starts clear of it instead of being shoved off it
-    this.ph.addStatic(this.ph.cylinder(h - 0.04, rr), pos, q, this.group);
+    this.ph.addStatic(this.ph.cylinder(h - 0.04, rr), pos, q, t.group);
+    return stump;
+  }
+
+  private cutOf(t: TreeRef) {
+    const pos = new THREE.Vector3(), q = new THREE.Quaternion(), sc = new THREE.Vector3();
+    t.m.decompose(pos, q, sc);
+    const fir = this.firs[t.vi];
+    const cut = (SINK * sc.x + CUT) / sc.y; // model-space cut height
+    // radius measured on the bark mesh at the cut (the trunk's bbox near the base is the root flare, ~1.5x too wide)
+    const rCut = radiusAt(fir.lods[0][0].geometry, cut) || fir.trunk * 0.8;
+    return { pos, q, sc, fir, cut, rCut };
+  }
+
+  /** chop `t` down; dir = horizontal direction the top should fall (unit). Returns the stump (see stump()). */
+  fell(t: TreeRef, dir: THREE.Vector3) {
+    t.alive = false;
+    if (t.i >= 0) this.lods[t.vi].remove(t.i);
+    t.i = -1;
+    this.dropCollider(t.collider);
+    const stump = this.stump(t);
+    const { pos, q, sc, fir, cut, rCut } = this.cutOf(t);
+    const S = new THREE.Matrix4().makeScale(sc.x, sc.y, sc.z);
+    bus.emit('treeFall', { pos, height: t.height });
 
     // top: everything above the cut, scale baked in, driven by a dynamic hull
     const top = new THREE.Group();
@@ -137,7 +149,7 @@ export class Felling {
     this.root.add(top);
     const body = this.ph.addDynamic(this.ph.hull(pts, Infinity), top, { // every point: stride sampling would drop the foot ring
       mass: 220 + 45 * t.height, friction: 0.9, restitution: 0.02, angularDamping: 0.35, linearDamping: 0.05,
-    }, this.group);
+    }, t.group);
     // tip it about the trunk foot: Jolt spins bodies about the centre of mass, so the COM also gets the matching
     // linear velocity (w x r); spin alone kicks the foot back into the stump and the trunk skids instead of falling
     let comY = 0;
@@ -147,14 +159,27 @@ export class Felling {
     const axis = new THREE.Vector3(0, 1, 0).cross(dir).normalize();
     this.ph.velocity(body.id, dir.clone().multiplyScalar(W * comY), axis.multiplyScalar(W));
 
-    this.felled.push({ object: top, id: body.id });
-    if (this.felled.length > MAX_FELLED) {
-      const old = this.felled.shift()!;
-      this.ph.remove(old.id);
-      old.object.removeFromParent();
-      old.object.traverse((o) => (o as THREE.Mesh).geometry?.dispose()); // own clones; the materials are shared
+    this.felled.push({ object: top, id: body.id, group: t.group });
+    if (this.felled.length > MAX_FELLED) this.drop(this.felled[0]);
+    return stump;
+  }
+
+  /** remove live tops: one, a chunk group's (unload), or all (reseed) */
+  drop(which?: Felled | string) {
+    for (let k = this.felled.length - 1; k >= 0; k--) {
+      const f = this.felled[k];
+      if (which !== undefined && which !== f && which !== f.group) continue;
+      this.felled.splice(k, 1);
+      this.ph.remove(f.id);
+      disposeObject(f.object);
     }
   }
 
-  dispose() { this.felled.length = 0; this.mats.clear(); this.grain.dispose(); }
+  dispose() { this.drop(); this.mats.clear(); this.grain.dispose(); }
+}
+
+/** remove a stump or top: own geometry clones go, shared materials stay */
+export function disposeObject(o: THREE.Object3D) {
+  o.removeFromParent();
+  o.traverse((m) => (m as THREE.Mesh).geometry?.dispose());
 }

@@ -266,6 +266,22 @@ The reel is a **Blender EEVEE "2.5D realtime"** showcase. It is real-time 3D wit
   - Chop a fir three times, or hit it with the finisher, and it falls.
   - The stump stays (bark cylinder, end-grain cap, static collider), and the top topples as a slim convex hull. At most 6 felled tops are live.
   - Camp barrels and crates break into pre-split pieces on a debris layer.
+- **M5:** done.
+  - Troll, bear, spiders and undead (Mesh2Motion clips retargeted onto it) spawn in the fog ring and fight: notice, chase, wind-up tells, attacks, recover, poise and stagger, knockback, hit flash, death clips and corpses.
+  - The knight has health, guard, a parry window and i-frame rolls, plus death and respawn (`src/game/player.ts`, the `PlayerApi` the enemies use).
+  - Moveset: a light string (slash A/B, finisher C, fore/back slashes, diagonal finisher), roll thrust, sprint dash, heavy slam and sweep, a ground pound when crowded, a plunge from a jump, kick and spin kick, and an execution on staggered enemies.
+  - Deer and crows can be killed and keep to their region.
+  - Gameplay emits on one event bus (`src/game/events.ts`). FX (`src/fx/fx.ts`) and audio (`src/audio/audio.ts`) only listen.
+  - FX: a variety director (no two hits in a row look the same), blood spray, arterial jets, pools and splats, slash streaks, ink splashes, camera kicks, zoom punch, a red screen edge when hurt, and a perfect-parry slow-mo.
+  - Audio: three CC-BY music tracks (exploration, plus combat that kicks in at the drum section), 41 SFX banks with shuffle bags and voice limits, and a forest ambience loop.
+- **M6:** done; walking 300 m streams in 1.9-6.1 ms per chunk finalize. The first teleport can still hitch once.
+  - The world is infinite. 32 m chunks are built by a module Web Worker (`src/world/chunk-worker.ts`) from just the seed and the chunk coordinates. The worker returns terrain, Jolt heightfield samples and scatter lists as transferred typed arrays.
+  - A 7×7 ring loads nearest first. At most one chunk is finalized per frame, and chunks unload past 4 rings.
+  - Each chunk and each region gets its own physics group. Instances go into one shared `InstancedLOD` per variant.
+  - Felled trees are remembered for the session and come back as stumps.
+  - Landmarks, camps and herds are planned per 160 m region; the spawn region keeps the old distances. Each one sits on a **flat pad**: the pad is levelled to the average ground height and blends back into the bumpy ground over 8–10 m. The worker and the main thread share one pure `height()` (`src/world/ground.ts`).
+  - The patch edge (dip, skirt and controller clamp) is gone. Range fog (70–98 m) hides pop-in, and cull distance is about 110 m.
+  - `node scripts/check-world.mjs` checks chunk border seams, flat pads, determinism and felled memory across unload/reload. `dbg.worldStats` shows streaming numbers.
 - **World blocks:** the seed picks a landmark (chapel / law ruin / graveyard), a woodcutter's camp, and 3–6 flora kits with a few variants each.
   - Everything comes from built GLBs with LODs; only the files a seed uses are loaded.
   - The seed lives in the side menu and the URL, and regeneration happens in place.

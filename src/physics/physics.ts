@@ -143,19 +143,22 @@ export class Physics {
     return id;
   }
 
-  /** terrain: `n` x `n` samples of height(x, z) over a size x size square centred on the origin */
-  heightfield(height: (x: number, z: number) => number, size: number, group: string, n = 256) {
+  /**
+   * Terrain chunk: `n` x `n` heights (row j = z) over a size x size square with its min corner at (x0, z0).
+   * Neighbouring chunks share their border samples, so the seam is exact.
+   */
+  heightfield(samples: Float32Array, n: number, x0: number, z0: number, size: number, group: string) {
     const J = this.J;
     const s = new J.HeightFieldShapeSettings();
     const step = size / (n - 1);
-    s.mOffset = this.vec(-size / 2, 0, -size / 2); // setters copy
+    s.mOffset = this.vec(0, 0, 0); // setters copy
     s.mScale = this.vec(step, 1, step);
     s.mSampleCount = n;
-    s.mBlockSize = 4; // n must be a multiple of the block size
+    // Jolt pads a count that isn't a multiple of the block size with no-collision samples (checked in node); avoid the waste
+    s.mBlockSize = [8, 7, 6, 5, 4, 3, 2].find((b) => n % b === 0) ?? 4;
     s.mHeightSamples.resize(n * n);
-    const h = new Float32Array(J.HEAPF32.buffer, J.getPointer(s.mHeightSamples.data()), n * n);
-    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) h[j * n + i] = height(-size / 2 + i * step, -size / 2 + j * step);
-    return this.addStatic(this.make(s), _p.set(0, 0, 0), undefined, group);
+    new Float32Array(J.HEAPF32.buffer, J.getPointer(s.mHeightSamples.data()), n * n).set(samples); // view after resize: the heap may grow
+    return this.addStatic(this.make(s), _p.set(x0, 0, z0), undefined, group);
   }
 
   addStatic(shape: Shape, pos: THREE.Vector3, rot: THREE.Quaternion | undefined, group: string) {

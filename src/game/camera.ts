@@ -10,12 +10,17 @@ export const camTuning = {
   eyeHeight: 1.66, // first-person eye above the feet (m), used when there is no head bone
   pad: 0.3, // keep the lens this far from trunks and ground
   fov: 55, sprintFov: 61,
+  fpNear: 0.03, // first-person near plane: the arms and blade swing close to the lens
+  fpForward: 0.06, // m the first-person eye sits ahead of the head bone along the view (looking down shows the chest, not its inside)
+  fpSmooth: 12, // 1/s first-person eye smoothing: the head bone lurches in swings, the eye follows it softened
+  pushIn: 0.42, pushFov: 9, // finisher push-in: arm shortened by this fraction, fov narrowed by these degrees
 };
 
 const _f = new THREE.Vector3();
 const _r = new THREE.Vector3();
 const _pivot = new THREE.Vector3();
 const _dir = new THREE.Vector3();
+const _off = new THREE.Vector3();
 
 /**
  * Third person: spring arm with shoulder offset, pulled in by trunks and terrain.
@@ -28,6 +33,11 @@ export class CameraRig {
   pitch = -0.18;
   private arm = camTuning.distance;
   private fov = camTuning.fov;
+  /** 0..1 cinematic push-in wanted (finishers); eased */
+  push = 0;
+  private pushV = 0;
+  private eye = new THREE.Vector3(); // first-person eye offset from the feet, smoothed
+  private eyeOk = false;
 
   constructor(
     readonly camera: THREE.PerspectiveCamera,
@@ -59,22 +69,29 @@ export class CameraRig {
     _f.set(Math.sin(this.yaw) * cp, Math.sin(this.pitch), Math.cos(this.yaw) * cp); // look direction
     _r.set(-Math.cos(this.yaw), 0, Math.sin(this.yaw)); // camera right
 
-    this.fov = THREE.MathUtils.damp(this.fov, sprinting ? camTuning.sprintFov : camTuning.fov, 6, dt);
+    this.pushV = THREE.MathUtils.damp(this.pushV, this.push, 5, dt);
+    this.fov = THREE.MathUtils.damp(this.fov, (sprinting ? camTuning.sprintFov : camTuning.fov) - camTuning.pushFov * this.pushV, 6, dt);
     if (Math.abs(cam.fov - this.fov) > 0.01) { cam.fov = this.fov; cam.updateProjectionMatrix(); }
 
     if (this.mode === 'first') {
-      if (head) cam.position.copy(head); else cam.position.copy(feet).setY(feet.y + camTuning.eyeHeight);
-      cam.near = 0.05;
+      // stabilised eye: the head bone's offset from the feet, smoothed (an offset, so running never lags the body)
+      if (head) _off.subVectors(head, feet); else _off.set(0, camTuning.eyeHeight, 0);
+      if (this.eyeOk) this.eye.lerp(_off, 1 - Math.exp(-camTuning.fpSmooth * dt)); else this.eye.copy(_off);
+      this.eyeOk = true;
+      cam.position.copy(feet).add(this.eye);
+      cam.position.x += Math.sin(this.yaw) * camTuning.fpForward; cam.position.z += Math.cos(this.yaw) * camTuning.fpForward;
+      cam.near = camTuning.fpNear;
       cam.lookAt(_pivot.copy(cam.position).add(_f));
       cam.updateProjectionMatrix();
       return;
     }
 
     cam.near = 0.1;
+    this.eyeOk = false;
     _pivot.copy(feet).setY(feet.y + camTuning.pivotHeight).addScaledVector(_r, camTuning.shoulder);
     // spring arm: shortest of trunk hit and terrain hit along the arm
     _dir.copy(_f).negate();
-    let want = this.trunks(_pivot, _dir, camTuning.distance, camTuning.pad);
+    let want = this.trunks(_pivot, _dir, camTuning.distance * (1 - camTuning.pushIn * this.pushV), camTuning.pad);
     for (let t = 0.5; t <= want; t += 0.25) {
       const x = _pivot.x + _dir.x * t, y = _pivot.y + _dir.y * t, z = _pivot.z + _dir.z * t;
       if (y < this.ground(x, z) + camTuning.pad) { want = Math.max(0.4, t - 0.25); break; }
