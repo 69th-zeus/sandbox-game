@@ -82,7 +82,7 @@ function flowerGeometry() {
   return g;
 }
 
-export function buildFlowers(scene: THREE.Scene, field: Field, size: number): WorldPart {
+export function buildFlowers(scene: THREE.Object3D, field: Field, size: number): WorldPart {
   const seed = field.seed;
   const half = size / 2;
   const r = rng(seed + 101);

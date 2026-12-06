@@ -33,7 +33,20 @@ export function swayPosition(ref: number, amp: number): N {
 }
 
 /** One fir: parts per LOD (bark first), horizontal crown reach and trunk base radius, in model metres. */
-interface Fir { lods: LodPart[][]; reach: number; trunk: number }
+export interface Fir { lods: LodPart[][]; reach: number; trunk: number; height: number }
+
+/** A standing big fir the knight can chop down. */
+export interface TreeRef {
+  /** variant (index into firs) and instance index in that variant's InstancedLOD */
+  vi: number; i: number;
+  x: number; z: number; y: number;
+  /** world trunk radius at the base and total height (m) */
+  r: number; height: number;
+  m: THREE.Matrix4;
+  collider: Collider;
+  hp: number;
+  alive: boolean;
+}
 
 /**
  * fir.glb holds 9 trees side by side along x with LOD k shifted to z = -10k. Bake every node transform
@@ -43,7 +56,7 @@ interface Fir { lods: LodPart[][]; reach: number; trunk: number }
 async function loadFirs(): Promise<Fir[]> {
   const gltf = await loadGLTF('fir.glb');
   gltf.scene.updateMatrixWorld(true);
-  const firs: Fir[] = Array.from({ length: 9 }, () => ({ lods: [[], [], [], []], reach: 0, trunk: 0 }));
+  const firs: Fir[] = Array.from({ length: 9 }, () => ({ lods: [[], [], [], []], reach: 0, trunk: 0, height: 0 }));
   const mats = new Map<string, THREE.Material>();
   let found = 0;
   gltf.scene.traverse((o) => {
@@ -101,6 +114,7 @@ async function loadFirs(): Promise<Fir[]> {
       for (let i = 0; i < p.count; i++) {
         const r = Math.hypot(p.getX(i), p.getZ(i));
         f.reach = Math.max(f.reach, r);
+        f.height = Math.max(f.height, p.getY(i));
         if (geometry === bark0 && p.getY(i) < 0.35) f.trunk = Math.max(f.trunk, r);
       }
     }
@@ -108,12 +122,14 @@ async function loadFirs(): Promise<Fir[]> {
   return firs;
 }
 
-export async function buildTrees(scene: THREE.Scene, field: Field, size: number): Promise<WorldPart & { colliders: Collider[] }> {
+/** @param reserved footprints kept tree-free (landmarks, camps) */
+export async function buildTrees(scene: THREE.Object3D, field: Field, size: number, reserved: Collider[] = []) {
   const firs = await loadFirs();
   const seed = field.seed;
   const trail = trails(seed);
   const half = size / 2 - 8; // trees past size/2-20 sink into the edge dip with groundAt
   const colliders: Collider[] = [];
+  const trees: TreeRef[] = [];
   const slots = firs.map(() => ({ m: [] as THREE.Matrix4[], c: [] as THREE.Color[] }));
   const q = new THREE.Quaternion(), e = new THREE.Euler(), p = new THREE.Vector3(), sc = new THREE.Vector3();
 
@@ -131,6 +147,7 @@ export async function buildTrees(scene: THREE.Scene, field: Field, size: number)
         if (Math.hypot(dx, dz) / 2 > 0.45) continue;
         // ponytail: O(trees x trunks) scan, ~1M checks once at load; a spatial grid if the world streams
         if (colliders.some((o) => Math.hypot(o.x - x, o.z - z) < o.r + firs[vi].trunk * s + 0.6)) continue;
+        if (reserved.some((o) => Math.hypot(o.x - x, o.z - z) < o.r + firs[vi].reach * s * 0.6)) continue;
 
         p.set(x, groundAt(field, size, x, z) - 0.12 * s, z);
         q.setFromEuler(e.set((cr() - 0.5) * 0.08, cr() * Math.PI * 2, (cr() - 0.5) * 0.08));
@@ -139,7 +156,11 @@ export async function buildTrees(scene: THREE.Scene, field: Field, size: number)
         // subtle per-tree tint (instanceColor multiplies diffuse): value 0.82..1.02, warm..cool
         const v = 0.82 + 0.2 * cr(), w = cr();
         slots[vi].c.push(new THREE.Color(v * (0.93 + 0.12 * w), v, v * (1 - 0.12 * w)));
-        if (vi < BIG) colliders.push({ x, z, r: (firs[vi].trunk * 1.15 + 0.05) * s }); // slightly generous
+        if (vi < BIG) {
+          const collider = { x, z, r: (firs[vi].trunk * 1.15 + 0.05) * s }; // slightly generous
+          colliders.push(collider);
+          trees.push({ vi, i: slots[vi].m.length - 1, x, z, y: p.y, r: firs[vi].trunk * s, height: firs[vi].height * sc.y, m: slots[vi].m[slots[vi].m.length - 1], collider, hp: 3, alive: true });
+        }
       }
     }
   };
@@ -165,10 +186,11 @@ export async function buildTrees(scene: THREE.Scene, field: Field, size: number)
     return lod;
   });
 
-  return {
-    colliders,
+  const part: WorldPart & { colliders: Collider[]; trees: TreeRef[]; firs: Fir[]; lods: InstancedLOD[] } = {
+    colliders, trees, firs, lods,
     update(_t, _dt, camera) {
       for (const l of lods) l.update(camera);
     },
   };
+  return part;
 }

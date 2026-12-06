@@ -1,7 +1,7 @@
 import type * as THREE from 'three/webgpu';
 import {
-  blendOverlay, float, floor, fract, hash, luminance, mix, perspectiveDepthToViewZ, reference, saturation,
-  screenCoordinate, screenSize, screenUV, smoothstep, sRGBTransferOETF, time, uint, unpackRGBToNormal, uv,
+  atan, blendOverlay, float, floor, fract, hash, luminance, mix, perspectiveDepthToViewZ, reference, saturation,
+  screenCoordinate, screenSize, screenUV, smoothstep, sRGBTransferOETF, step, time, uint, unpackRGBToNormal, uv,
   vec2, vec3, vec4,
 } from 'three/tsl';
 import type { N } from './types';
@@ -33,6 +33,8 @@ export interface OutlineOptions {
   color: N;
   depthWeight: N;
   normalWeight: N;
+  /** MRT mask.b: 1 = crisp VFX, never inked */
+  bypass?: N;
 }
 
 const RING = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]] as const;
@@ -81,7 +83,8 @@ export function outlines(input: N, o: OutlineOptions): N {
   // ponytail: 20->70 m fade hardcoded to the scene fog; also skips the sky (depth 1 -> d = far = 400 m)
   const fade = smoothstep(20, 70, w0.reciprocal()).oneMinus();
   // s0.a = 0: the pixel opted out of ink (fireflies, foliage cards), depth edges included
-  return vec4(mix(input.rgb, o.color, edge.mul(fade).mul(o.strength).mul(s0.a)), input.a);
+  const ink = edge.mul(fade).mul(o.strength).mul(s0.a);
+  return vec4(mix(input.rgb, o.color, o.bypass ? ink.mul(o.bypass.oneMinus()) : ink), input.a);
 }
 
 export interface GradeOptions {
@@ -143,4 +146,43 @@ export function paper(input: N, o: PaperOptions): N {
 
   const d = screenUV.sub(0.5).length().mul(Math.SQRT2); // 0 centre, 1 corner
   return vec4(c.mul(d.mul(d).mul(o.vignette).oneMinus()), input.a);
+}
+
+export interface ImpactOptions {
+  /** 0..1 two-tone impact frame */
+  impact: N;
+  /** 0..1 radial speed lines; lower values also retreat them outward */
+  speedLines: N;
+  /** vec2 focus in screenUV (y down) */
+  center: N;
+}
+
+const LINES = 96; // angular cells round the focus
+
+/**
+ * Comic juice for heavy hits, crisp (after Kuwahara). Input is display-referred. With impact and speedLines at 0
+ * it returns the input unchanged. Pure per-pixel, ALU only.
+ * ponytail: always evaluated (~40 ALU ops/px, no taps); gate with If() if it ever shows in the GPU timings.
+ */
+export function impactFrame(input: N, o: ImpactOptions): N {
+  const ink = vec3(0.07, 0.06, 0.06), wash = vec3(0.95, 0.93, 0.87); // display-space ink and paper cream
+  // impact frame: manga two-tone, ink where the frame is dark (knight, trunks, shadow), wash elsewhere
+  const tone = luminance(input.rgb).sub(0.33).mul(16).clamp(0, 1);
+  let c: N = mix(input.rgb, mix(ink, wash, tone), o.impact);
+
+  // speed lines: random-width wedges converging on the hit, re-rolled at 30 fps; the centre stays clear
+  // 1 unit = screen height; the 1e-5 nudge keeps atan2(0, 0) (undefined, maybe NaN) off the exact focus pixel
+  const p = screenUV.sub(o.center).mul(vec2(screenSize.x.div(screenSize.y), 1)).add(vec2(1e-5, 0));
+  const r = p.length();
+  const a = atan(p.y, p.x).mul(LINES / (2 * Math.PI)).add(LINES / 2); // 0..LINES round the focus
+  const roll = uint(floor(time.mul(30))).mul(7919);
+  const h1 = hash(uint(floor(a)).add(roll));
+  const h2 = hash(uint(floor(a)).add(roll).add(104729));
+  const halfW = h1.mul(h1).mul(h1).mul(0.35); // in cells: mostly hairlines, a few bold strokes
+  const pxPerCell = r.mul(screenSize.y).mul((2 * Math.PI) / LINES);
+  const line = halfW.sub(fract(a).sub(0.5).abs()).mul(pxPerCell).clamp(0, 1).mul(step(0.25, h1)); // 1 px soft edge
+  const r0 = h2.mul(0.3).add(0.22).add(o.speedLines.oneMinus().mul(0.45)); // per-line start radius, retreats as it fades
+  const alpha = line.mul(r.sub(r0).div(0.15).clamp(0, 1)).mul(o.speedLines).mul(0.9);
+  c = mix(c, mix(wash, ink, o.impact), alpha); // cream streaks over colour, ink streaks over the impact frame
+  return vec4(c, input.a);
 }

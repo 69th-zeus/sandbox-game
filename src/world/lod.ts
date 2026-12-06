@@ -28,6 +28,8 @@ export class InstancedLOD {
   private radius: number;
   /** first re-bucket keeps every level visible (count 0 draws nothing) so pipelines compile before levels pop in */
   private warm = true;
+  /** instances removed from the world (felled trees, smashed props) */
+  private hidden = new Set<number>();
 
   constructor(
     name: string,
@@ -62,6 +64,12 @@ export class InstancedLOD {
     }));
   }
 
+  /** Stop drawing instance i (its index in the constructor's matrices); takes effect on the next update. */
+  hide(i: number) {
+    this.hidden.add(i);
+    this.lastCam.set(Infinity, 0, 0); // force a re-bucket
+  }
+
   /** Re-bucket when the camera moved > 1 m or turned; cheap enough to call every frame. */
   update(camera: THREE.Camera) {
     camera.getWorldPosition(_p);
@@ -75,6 +83,7 @@ export class InstancedLOD {
     const cull2 = this.cullDist * this.cullDist;
 
     for (let i = 0; i < this.matrices.length; i++) {
+      if (this.hidden.has(i)) continue;
       const m = this.matrices[i];
       _sphere.center.setFromMatrixPosition(m);
       _sphere.radius = this.radius * m.getMaxScaleOnAxis();

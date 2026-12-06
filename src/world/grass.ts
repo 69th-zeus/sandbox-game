@@ -7,6 +7,7 @@ import { hash2, rng, type Field } from './height';
 import type { WorldPart } from './index';
 import { windSway, cloudShade } from './wind';
 import { groundAt, trails } from './terrain';
+import type { Collider } from '../game/controller';
 import { painterlyMaterial } from '../painterly/material';
 import type { N } from '../painterly/types';
 
@@ -56,7 +57,8 @@ function clumpGeometry(seed: number) {
   return g;
 }
 
-export function buildGrass(scene: THREE.Scene, field: Field, size: number): WorldPart {
+/** @param clear footprints (camps, ruins) where grass thins out so props on the ground stay readable */
+export function buildGrass(scene: THREE.Object3D, field: Field, size: number, clear: Collider[] = []): WorldPart {
   const seed = field.seed;
   const half = size / 2;
   const cells = Math.floor(size / CELL);
@@ -76,7 +78,8 @@ export function buildGrass(scene: THREE.Scene, field: Field, size: number): Worl
       const z = x0 + (j + hash2(i, j, hs + 12)) * cell;
       if ((Math.hypot(x, z) < NEAR_R) !== (near === 1)) continue;
       const f = field.forestAt(x, z);
-      const keep = (1 - 0.8 * THREE.MathUtils.smoothstep(f, 0.35, 0.85)) * (1 - 0.9 * trail(x, z));
+      let keep = (1 - 0.8 * THREE.MathUtils.smoothstep(f, 0.35, 0.85)) * (1 - 0.9 * trail(x, z));
+      for (const c of clear) keep *= 0.15 + 0.85 * THREE.MathUtils.smoothstep(Math.hypot(c.x - x, c.z - z), c.r * 0.6, c.r);
       if (hash2(i, j, hs + 13) > keep) continue;
       found.push({
         x, z,

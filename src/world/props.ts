@@ -48,7 +48,7 @@ async function loadSet(file: string, rim: number): Promise<Variant[]> {
   return out;
 }
 
-export async function buildProps(scene: THREE.Scene, field: Field, size: number, avoid: Collider[]): Promise<WorldPart & { colliders: Collider[] }> {
+export async function buildProps(scene: THREE.Object3D, field: Field, size: number, avoid: Collider[]): Promise<WorldPart & { colliders: Collider[] }> {
   const [rocks1, rocks2, stumps, logs, ferns] = await Promise.all([
     loadSet('rock_moss_set_01', 0.15), loadSet('rock_moss_set_02', 0.15),
     loadSet('tree_stump_01', 0.15), loadSet('dead_tree_trunk', 0.15), loadSet('fern_02', 0.1),
@@ -97,7 +97,7 @@ export async function buildProps(scene: THREE.Scene, field: Field, size: number,
     q.setFromEuler(e.set(0, r() * Math.PI * 2, 0));
     sc.set(s, s * (0.8 + 0.4 * r()), s);
     put(v, grey());
-    if (d > 1.2) solid({ x: at[0], z: at[1], r: d / 2 * 0.75 });
+    if (d > 1.2) solid({ x: at[0], z: at[1], r: d / 2 * 0.75, h: 0.6 + v.size.y * sc.y }); // h: + the 0.6 m main.ts buries
   }
 
   // ~14 stumps where the forest is
@@ -109,7 +109,7 @@ export async function buildProps(scene: THREE.Scene, field: Field, size: number,
     q.setFromEuler(e.set(0, r() * Math.PI * 2, 0));
     sc.setScalar(s);
     put(stumps[0], grey());
-    solid({ x: at[0], z: at[1], r: 0.6 * s });
+    solid({ x: at[0], z: at[1], r: 0.6 * s, h: 0.6 + stumps[0].size.y * s });
   }
 
   // ~10 fallen logs (~3 m along local x): random yaw, pitched to the ground between their ends
@@ -123,7 +123,7 @@ export async function buildProps(scene: THREE.Scene, field: Field, size: number,
     q.setFromEuler(e.set(0, yaw, Math.atan2(y1 - y0, 2 * half), 'YZX'));
     sc.setScalar(s);
     put(logs[0], grey());
-    for (const k of [-1, 0, 1]) solid({ x: x + ux * k * s, z: z + uz * k * s, r: 0.25 * s });
+    for (const k of [-1, 0, 1]) solid({ x: x + ux * k * s, z: z + uz * k * s, r: 0.25 * s, h: 0.6 + logs[0].size.y * s });
   }
 
   // ~2500 ferns: 40% hug tree bases, the rest favour the forest floor

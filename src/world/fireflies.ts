@@ -22,7 +22,7 @@ const COUNT = 900;
  * Instanced camera-facing sprites (r187: Sprite.count + SpriteNodeMaterial, positionNode = per-instance centre).
  * Motion and twinkle are pure vertex shader: static per-instance base + randoms, animated by `time`.
  */
-export function buildFireflies(scene: THREE.Scene, field: Field, size: number): WorldPart {
+export function buildFireflies(scene: THREE.Object3D, field: Field, size: number): WorldPart {
   const r = rng(field.seed + 201);
   const base = new Float32Array(COUNT * 4); // xyz anchor, w size (m)
   const rnd = new Float32Array(COUNT * 4);

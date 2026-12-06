@@ -53,7 +53,7 @@ export function trails(seed: number) {
   return (x: number, z: number) => 1 - smooth01(Math.abs(n(x * 0.012, z * 0.012)) / 0.03);
 }
 
-export async function buildTerrain(scene: THREE.Scene, field: Field, size: number): Promise<WorldPart> {
+export async function buildTerrain(scene: THREE.Object3D, field: Field, size: number): Promise<WorldPart> {
   const maps = await Promise.all(SETS.flatMap(({ name }) => [
     loadTexture(`ground/${name}_diffuse.jpg`, true), loadTexture(`ground/${name}_nor_gl.jpg`), loadTexture(`ground/${name}_arm.jpg`),
   ]));

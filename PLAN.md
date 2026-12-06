@@ -96,7 +96,7 @@ The reel is a **Blender EEVEE "2.5D realtime"** showcase. It is real-time 3D wit
 |---|---|---|
 | Engine | `three@0.187.0`: `WebGPURenderer` + TSL + `RenderPipeline` (falls back to WebGL2 automatically) | MIT |
 | Build | Vite 8 + TypeScript | MIT |
-| Physics | `@dimforge/rapier3d-compat@0.21.0`: kinematic character controller, heightfields, shape casts | Apache-2.0 |
+| Physics | `jolt-physics@1.1.2` (wasm-compat build): `CharacterVirtual`, heightfield, convex hulls, static triangle meshes, ray casts. Replaced Rapier: better character controller and stacking, still no SharedArrayBuffer needed | MIT |
 | Noise | `simplex-noise@4.0.3` + seeded PRNG | MIT |
 | Debug UI | `lil-gui` + the r187 Inspector addon + GPU timestamp queries on the HUD | MIT |
 | Particles | Own instanced sprite pool in v0.1. `three.quarks@0.18` later, once its WebGPU support is confirmed | MIT |
@@ -188,7 +188,7 @@ The reel is a **Blender EEVEE "2.5D realtime"** showcase. It is real-time 3D wit
 - World seed comes from the URL (`?seed=123`), so any bug can be reproduced.
 
 **Knight controller:**
-- Rapier kinematic capsule: walk, sprint, jump, roll/dodge using authored displacement curves.
+- Jolt `CharacterVirtual` capsule: walk, sprint, jump, roll/dodge using authored displacement curves; attacks drive a lunge (root-motion push) and slow or plant the legs.
 - Pointer Lock with `unadjustedMovement` for raw mouse look. Gamepad later.
 
 **Cameras:**
@@ -229,7 +229,7 @@ The reel is a **Blender EEVEE "2.5D realtime"** showcase. It is real-time 3D wit
 **Tree cutting:**
 - Each tree variant is pre-split at load into **stump + top**, with cap discs.
 - A tree takes 2-3 hits (hit-stop + chips each time).
-- On the last hit: hide the instance, add a stump instance, and spawn the top as a Rapier body pushed in the swing direction.
+- On the last hit: hide the instance, add a stump, and spawn the top as a Jolt body that pivots on its foot away from the swing.
 - No runtime CSG.
 
 **Enemies:**
@@ -256,7 +256,19 @@ The reel is a **Blender EEVEE "2.5D realtime"** showcase. It is real-time 3D wit
 
 **Progress (2026-12-06):**
 - **M0 and M1:** done.
-- **M2:** done except Rapier. The controller is kinematic (heightfield plus circle colliders); Rapier moves to M4, where tree felling needs rigid bodies.
+- **M2:** done. The controller is a Jolt `CharacterVirtual` on a heightfield, with static cylinders for trunks and rocks and triangle meshes for ruins.
+- **M3:** done.
+  - The attack table, the swept blade and the A-B-C combo (finisher is heavy) are in place.
+  - Each attack's damaging arc is measured from the blade-tip speed at load, and the strike runs on its own clock that allows for the crossfade lag.
+  - Hits trigger hit-stop, trauma shake, a sword trail, particles, and impact frames with speed lines (capped at 3 flashes/s).
+  - A spring training dummy that flashes when hit stands in front of spawn.
+- **M4:** done.
+  - Chop a fir three times, or hit it with the finisher, and it falls.
+  - The stump stays (bark cylinder, end-grain cap, static collider), and the top topples as a slim convex hull. At most 6 felled tops are live.
+  - Camp barrels and crates break into pre-split pieces on a debris layer.
+- **World blocks:** the seed picks a landmark (chapel / law ruin / graveyard), a woodcutter's camp, and 3–6 flora kits with a few variants each.
+  - Everything comes from built GLBs with LODs; only the files a seed uses are loaded.
+  - The seed lives in the side menu and the URL, and regeneration happens in place.
 - **Pulled forward from M4/M8:**
   - High-fidelity assets: The Forgotten Knight, the fir pack with LODs, Poly Haven props and ground PBR.
   - Instanced distance LODs.
