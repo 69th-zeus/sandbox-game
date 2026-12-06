@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import type { Strike } from './avatar';
+import type { Surface } from './events';
 
 export type TargetKind = 'tree' | 'dummy' | 'prop' | 'creature' | 'enemy';
 export type FxKind = 'chips' | 'sparks' | 'dust' | 'needles' | 'blood' | 'feathers';
@@ -13,6 +14,8 @@ export interface Target {
   hit(h: Hit): void;
   /** particles a blade hit throws */
   fx: FxKind;
+  /** what the blade bites into (sound + hit FX); default by kind: tree / prop / dummy wood, enemy / creature flesh */
+  surface?: Surface;
 }
 
 /** One landed blow, with the juice the integrator applies (hit-stop, shake, impact frame, particles). */
@@ -26,6 +29,10 @@ export interface Hit {
   heavy: boolean;
   hitstop: number;
   shake: number;
+  /** 0 light .. 1 heaviest finisher: drives poise damage, knockback and FX scale (default heavy ? 1 : 0.4) */
+  weight?: number;
+  /** horizontal push on the target along dir, m/s (default 0) */
+  knockback?: number;
 }
 
 /** attack table: combo steps A, B, C (finisher), then the chop. Hit-stop s, shake trauma, damage. */
