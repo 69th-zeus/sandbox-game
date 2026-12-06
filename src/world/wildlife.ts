@@ -10,6 +10,7 @@ export interface WildlifeOptions {
   perches: THREE.Vector3[];                    // world points crows can sit on (stumps, logs, ruin tops, ground spots); may be empty
   herds: THREE.Vector2[];                      // clearing centres (x, z) for deer; may be empty
   player: THREE.Vector3;                       // live reference to the knight's feet, read every update
+  free?: (x: number, z: number) => boolean;    // true where a ground spot is clear of structures; omit to accept all
 }
 export interface Wildlife { update(time: number, dt: number, camera: THREE.PerspectiveCamera): void; alarm(pos: THREE.Vector3, radius: number): void; dispose(): void; readonly group: THREE.Group }
 
@@ -326,10 +327,11 @@ export async function buildWildlife(scene: THREE.Scene, o: WildlifeOptions): Pro
 
   // --- crows: real perches first, topped up with ground spots near them (or around the origin when there are none)
   const spots = o.perches.map((p) => p.clone());
-  while (spots.length < 10) {
+  for (let k = 0; spots.length < 10 && k < 200; k++) { // ponytail: rejection sampling; fewer than 10 spots is fine
     const base = o.perches.length ? o.perches[Math.floor(r() * o.perches.length)] : null;
     const a = r() * 2 * Math.PI, d = base ? 1 + 2 * r() : 10 + 30 * Math.sqrt(r());
     const x = (base?.x ?? 0) + Math.sin(a) * d, z = (base?.z ?? 0) + Math.cos(a) * d;
+    if (o.free && !o.free(x, z)) continue;
     spots.push(new THREE.Vector3(x, o.ground(x, z), z));
   }
   const occupied = new Set<number>();
@@ -381,7 +383,7 @@ export async function buildWildlife(scene: THREE.Scene, o: WildlifeOptions): Pro
     const h = Math.hypot(c.vel.x, c.vel.z);
     if (h > 0.2) c.obj.rotation.set(-0.5 * Math.atan2(c.vel.y, h), Math.atan2(c.vel.x, c.vel.z), 0);
   };
-  const order = shuffle(spots.map((_, i) => i), r), nCrows = 4 + Math.floor(r() * 5);
+  const order = shuffle(spots.map((_, i) => i), r), nCrows = Math.min(spots.length, 4 + Math.floor(r() * 5));
   for (let k = 0; k < nCrows; k++) {
     const c: Crow = Object.assign(spawn(crowSp), {
       state: 'perch' as const, t: 0, wake: 0, threat: new THREE.Vector3(), spot: -1,
@@ -432,7 +434,10 @@ export async function buildWildlife(scene: THREE.Scene, o: WildlifeOptions): Pro
     },
     dispose() {
       group.removeFromParent();
-      for (const a of all) { a.mixer.stopAllAction(); a.mixer.uncacheRoot(a.obj); } // geometry / materials stay cached for the next seed
+      for (const a of all) {
+        a.mixer.stopAllAction(); a.mixer.uncacheRoot(a.obj);
+        for (const m of a.meshes) m.dispose(); // frees this mesh's RenderObjects; species geometry / materials stay cached for the next seed
+      }
     },
   };
 }

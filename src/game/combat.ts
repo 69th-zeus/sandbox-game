@@ -1,8 +1,8 @@
 import * as THREE from 'three/webgpu';
 import type { Strike } from './avatar';
 
-export type TargetKind = 'tree' | 'dummy' | 'prop' | 'creature';
-export type FxKind = 'chips' | 'sparks' | 'dust' | 'needles';
+export type TargetKind = 'tree' | 'dummy' | 'prop' | 'creature' | 'enemy';
+export type FxKind = 'chips' | 'sparks' | 'dust' | 'needles' | 'blood' | 'feathers';
 
 /** Something the blade can hit: a vertical cylinder (base y0, top y1, radius r) in world space. */
 export interface Target {
@@ -54,12 +54,25 @@ export class Combat {
   /** tree the current chop is aimed at (set by the integrator when the chop starts) */
   chopTarget: Target | null = null;
 
+  /** targets that move (enemies, animals): scanned every query instead of living in the static grid */
+  private movers = new Set<Target>();
+
   private key(i: number, j: number) { return (i + 512) * 1024 + (j + 512); }
+  /** a moving target: keep its x / z (/ y0, y1) current yourself; remove() it when it goes away */
+  addMover(t: Target) { this.movers.add(t); }
   add(t: Target) {
     const k = this.key(Math.floor(t.x / CELL), Math.floor(t.z / CELL));
     (this.grid.get(k) ?? this.grid.set(k, []).get(k)!).push(t);
   }
-  clear() { this.grid.clear(); this.hitIds.clear(); this.chopTarget = null; }
+  remove(t: Target) {
+    this.movers.delete(t);
+    const cell = this.grid.get(this.key(Math.floor(t.x / CELL), Math.floor(t.z / CELL)));
+    const i = cell?.indexOf(t) ?? -1;
+    if (i >= 0) cell!.splice(i, 1);
+    this.hitIds.delete(t);
+    if (this.chopTarget === t) this.chopTarget = null;
+  }
+  clear() { this.grid.clear(); this.movers.clear(); this.hitIds.clear(); this.chopTarget = null; }
 
   /** live targets within `range` of (x, z) */
   near(x: number, z: number, range: number, out: Target[] = []) {
@@ -68,6 +81,7 @@ export class Combat {
     for (let i = ci - c; i <= ci + c; i++) for (let j = cj - c; j <= cj + c; j++) {
       for (const t of this.grid.get(this.key(i, j)) ?? []) if (t.alive() && Math.hypot(t.x - x, t.z - z) - t.r < range) out.push(t);
     }
+    for (const t of this.movers) if (t.alive() && Math.hypot(t.x - x, t.z - z) - t.r < range) out.push(t);
     return out;
   }
 

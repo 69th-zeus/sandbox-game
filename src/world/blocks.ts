@@ -89,10 +89,13 @@ export function planBlocks(field: Field, size: number): BlockPlan {
   const camp = r() < 0.75 ? best(15, 34, (x, z) => open(x, z, 6, 0) + 8 * Math.abs(field.forestAt(x, z) - 0.4) + away(x, z, 10)) : null;
   // dummy in front of the spawn camera (CameraRig yaw pi/4 in main.ts)
   const dummy: [number, number] = [Math.sin(Math.PI / 4 + 0.25) * 6, Math.cos(Math.PI / 4 + 0.25) * 6];
-  const herds = [0, 1].map(() => {
-    const [x, z] = best(30, 62, (x, z) => open(x, z, 8) + away(x, z, 12));
-    return new THREE.Vector2(x, z);
-  });
+  const herds: THREE.Vector2[] = [];
+  for (let k = 0; k < 2; k++) { // off the camp (r 6.5 + spawn spread + wander) and the other herd
+    const [x, z] = best(30, 62, (x, z) => open(x, z, 8) + away(x, z, 12)
+      + (camp && Math.hypot(x - camp[0], z - camp[1]) < 20 ? 99 : 0)
+      + (herds.some((h) => Math.hypot(x - h.x, z - h.y) < 25) ? 99 : 0));
+    herds.push(new THREE.Vector2(x, z));
+  }
 
   const reserved: Collider[] = [{ x: dummy[0], z: dummy[1], r: 1.2 }];
   if (landmark) reserved.push({ x: landmarkAt[0], z: landmarkAt[1], r: LR });
@@ -189,6 +192,17 @@ export async function buildBlocks(root: THREE.Object3D, field: Field, size: numb
   const colliders: Collider[] = [];
   const statics: THREE.BufferGeometry[] = []; // world-space triangles (walk-in ruins, cart, log pile)
   const perches: THREE.Vector3[] = [];
+  const _ray = new THREE.Raycaster(), _down = new THREE.Vector3(0, -1, 0), _probe = new THREE.Mesh(undefined, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+  /** crow perch on the placed part's top surface above (x, z); no hit = no perch (wildlife tops up with ground spots) */
+  const perchOn = (part: Part, m: THREE.Matrix4, x: number, z: number) => {
+    _ray.set(new THREE.Vector3(x, 1e3, z), _down);
+    let y = -Infinity;
+    for (const lp of levelsOf(part)[0]) {
+      _probe.geometry = lp.geometry; _probe.matrixWorld.copy(m);
+      y = Math.max(y, _ray.intersectObject(_probe, false)[0]?.point.y ?? -Infinity);
+    }
+    if (y > -Infinity) perches.push(new THREE.Vector3(x, y, z));
+  };
   const blockers = [...avoid, ...plan.reserved]; // flora keeps off the camp / landmark / dummy footprints too
   const solid = (c: Collider) => { colliders.push(c); blockers.push(c); };
   /** world-space copy of a part's lowest LOD for a static triangle collider */
@@ -207,12 +221,12 @@ export async function buildBlocks(root: THREE.Object3D, field: Field, size: numb
     if (plan.landmark === 'graveyard') {
       const fwd = (lx: number, lz: number): [number, number] => [x + lx * Math.cos(yaw) + lz * Math.sin(yaw), z - lx * Math.sin(yaw) + lz * Math.cos(yaw)];
       const cross = get('landmarks/cross.glb', 'cross'), tomb = get('landmarks/tomb.glb', 'tomb'), transi = get('landmarks/transi.glb', 'transi');
-      if (cross) { const [cx, cz] = fwd(0, -2.2); place(cross, cx, lowest(cx, cz, 0.5) - 0.1, cz, yaw, 1, BIG); solid({ x: cx, z: cz, r: 0.4, h: 3 }); perches.push(new THREE.Vector3(cx, ground(cx, cz) + cross.size.y, cz)); }
+      if (cross) { const [cx, cz] = fwd(0, -2.2); const { m } = place(cross, cx, lowest(cx, cz, 0.5) - 0.1, cz, yaw, 1, BIG); solid({ x: cx, z: cz, r: 0.4, h: 3 }); perchOn(cross, m, cx, cz); }
       if (tomb) {
         const [tx, tz] = fwd(0, 0.6);
-        place(tomb, tx, lowest(tx, tz, 1) - 0.05, tz, yaw + Math.PI / 2, 1, BIG);
+        const { m } = place(tomb, tx, lowest(tx, tz, 1) - 0.05, tz, yaw + Math.PI / 2, 1, BIG);
         for (const k of [-0.6, 0, 0.6]) { const [cx, cz] = fwd(0, 0.6 + k); solid({ x: cx, z: cz, r: 0.35, h: 1.6 }); } // yaw + 90: its long model X runs along local z
-        perches.push(new THREE.Vector3(tx, ground(tx, tz) + tomb.size.y, tz));
+        perchOn(tomb, m, tx, tz);
       }
       if (transi) { const [sx, sz] = fwd(2.8, -0.6); place(transi, sx, lowest(sx, sz, 0.6) - 0.05, sz, yaw - 0.3, 1, BIG); solid({ x: sx, z: sz, r: 0.55, h: 3 }); }
     } else {
@@ -222,7 +236,7 @@ export async function buildBlocks(root: THREE.Object3D, field: Field, size: numb
         const { m } = place(part, x, y, z, yaw, 1, { near: 35, cull: 200, shadow: true });
         staticMesh(part, m);
         blockers.push({ x, z, r: R });
-        perches.push(new THREE.Vector3(x, y + part.size.y * 0.8, z));
+        perchOn(part, m, x, z);
       }
     }
   }
@@ -244,13 +258,13 @@ export async function buildBlocks(root: THREE.Object3D, field: Field, size: numb
     const fire = put('props/campfire.glb', 'campfire', 0, 0, 0);
     if (fire) solid({ x: fire.px, z: fire.pz, r: fire.rad * 0.7, h: 1 });
     const pile = put('props/log_pile.glb', 'log_pile', 3.4, -1.6, Math.PI / 2 + (r() - 0.5) * 0.3);
-    if (pile) { staticMesh(pile.part, pile.m); blockers.push({ x: pile.px, z: pile.pz, r: pile.rad }); perches.push(new THREE.Vector3(pile.px, ground(pile.px, pile.pz) + pile.part.size.y, pile.pz)); }
+    if (pile) { staticMesh(pile.part, pile.m); blockers.push({ x: pile.px, z: pile.pz, r: pile.rad }); perchOn(pile.part, pile.m, pile.px, pile.pz); }
     const cart = put('props/cart.glb', 'cart', -3.6, -1.2, 0.35);
     if (cart) { staticMesh(cart.part, cart.m); blockers.push({ x: cart.px, z: cart.pz, r: cart.rad }); }
     const block = put('props/chopping_block.glb', 'chopping_block', 2.0, 2.0, r() * 6);
     if (block) {
       solid({ x: block.px, z: block.pz, r: block.rad * 0.8, h: 1.4 });
-      perches.push(new THREE.Vector3(block.px, ground(block.px, block.pz) + block.part.size.y, block.pz));
+      perchOn(block.part, block.m, block.px, block.pz);
       const axe = get('weapons/axe.glb', 'axe');
       // bit buried in the top, haft rising ~35 deg: tilt X by 90+35 deg turns the bit (+Z) down and the head (+Y) low,
       // so the grip origin sits up and back from the block centre by the head distance
@@ -363,9 +377,9 @@ export async function buildBlocks(root: THREE.Object3D, field: Field, size: numb
           y = Math.min((y0 + y1) / 2, ground(x, z)) - 0.06 * s;
           tilt = [0, Math.atan2(y1 - y0, 2 * L)];
         }
-        place(part, x, y, z, yaw, s, { near: f.near, cull: f.cull, shadow: f.shadow, sway, tilt });
+        const { m } = place(part, x, y, z, yaw, s, { near: f.near, cull: f.cull, shadow: f.shadow, sway, tilt });
         if (f.solid) solid({ x, z, r: Math.max(0.2, f.solid * Math.min(part.size.x, part.size.z) * s) });
-        if (f.file.includes('mossy_log')) perches.push(new THREE.Vector3(x, ground(x, z) + part.size.y * s, z));
+        if (f.file.includes('mossy_log')) perchOn(part, m, x, z);
       }
     }
   }
@@ -435,6 +449,8 @@ export async function buildBlocks(root: THREE.Object3D, field: Field, size: numb
     colliders,
     perches,
     herds: plan.herds,
+    /** bare ground a crow can stand on: off every footprint, trail and the spawn ring */
+    free: (x: number, z: number) => free(x, z, 0.3),
     /** add the triangle colliders and return the blade targets; `dropCollider` removes a smashed prop's cylinder */
     wire(physics: Physics, dropCollider: (c: Collider) => void): Target[] {
       ph = physics; drop = dropCollider;

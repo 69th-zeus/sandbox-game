@@ -85,6 +85,7 @@ export async function loadAvatar(): Promise<Avatar> {
     const m = o as THREE.SkinnedMesh;
     if (!m.isMesh) continue;
     const src = m.material as THREE.Material; // top_armor glow: KHR strength 10 * 0.15 -> a hot accent
+    if (src.name === 'cloak_mat') { m.removeFromParent(); m.geometry.dispose(); continue; } // no cloak (art direction)
     if (!mats.has(src)) mats.set(src, painterlyFromLoaded(src, { rim: 0.5, crisp: 1, rimColor: 0xcfe3ff, emissiveScale: 0.15, ink: true, nearFade: false }));
     m.material = mats.get(src)!;
     m.castShadow = m.receiveShadow = true;

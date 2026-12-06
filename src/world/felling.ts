@@ -19,13 +19,36 @@ function endGrain() {
   return m;
 }
 
-/** copy of g with every vertex under y raised to y: the falling trunk starts at the cut (bark UVs stretch a little).
- * Splitting by triangle centroid doesn't work here: the low-poly trunk's triangles run metres up from the base. */
-function raiseBelow(g: THREE.BufferGeometry, y: number) {
+/** copy of g with every vertex under y raised to y and pulled in to radius r: the falling trunk starts at the cut
+ * with the stump's cross-section (bark UVs stretch a little). Splitting by triangle centroid doesn't work here:
+ * the low-poly trunk's triangles run metres up from the base. */
+function raiseBelow(g: THREE.BufferGeometry, y: number, r: number) {
   const out = g.clone();
   const p = out.getAttribute('position');
-  for (let i = 0; i < p.count; i++) if (p.getY(i) < y) p.setY(i, y);
+  for (let i = 0; i < p.count; i++) {
+    if (p.getY(i) >= y) continue;
+    const d = Math.hypot(p.getX(i), p.getZ(i)), k = d > r ? r / d : 1;
+    p.setXYZ(i, p.getX(i) * k, y, p.getZ(i) * k);
+  }
   return out;
+}
+
+/** median distance from the y axis where g's triangle edges cross the plane y (the trunk's real radius there).
+ * The trunk's own bbox / max radius near the base is the root flare and reads ~1.5x too wide at the cut. */
+function radiusAt(g: THREE.BufferGeometry, y: number) {
+  const p = g.getAttribute('position'), idx = g.getIndex();
+  const n = idx ? idx.count : p.count, at = (k: number) => (idx ? idx.getX(k) : k);
+  const rs: number[] = [];
+  for (let t = 0; t < n; t += 3) for (let e = 0; e < 3; e++) {
+    const a = at(t + e), b = at(t + ((e + 1) % 3));
+    const ya = p.getY(a), yb = p.getY(b);
+    if ((ya - y) * (yb - y) > 0 || ya === yb) continue;
+    const f = (y - ya) / (yb - ya);
+    rs.push(Math.hypot(p.getX(a) + (p.getX(b) - p.getX(a)) * f, p.getZ(a) + (p.getZ(b) - p.getZ(a)) * f));
+  }
+  if (!rs.length) return 0;
+  rs.sort((u, v) => u - v);
+  return rs[rs.length >> 1]; // branch wood crossing the plane sits further out and is the minority
 }
 
 interface Felled { object: THREE.Object3D; id: Dyn['id'] }
@@ -76,8 +99,11 @@ export class Felling {
     // stump: a short bark cylinder + an end-grain cap, static
     const stump = new THREE.Group();
     stump.position.copy(pos); stump.quaternion.copy(q);
-    const h = cut * sc.y, rr = fir.trunk * sc.x;
-    const sm = new THREE.Mesh(new THREE.CylinderGeometry(rr, rr * 1.12, h, 12, 1, true).translate(0, h / 2, 0), this.still(fir.lods[0][0].material));
+    // radii measured on the bark mesh at the cut and at ground level (model space; the fir is sunk SINK below it)
+    const bark = fir.lods[0][0].geometry;
+    const rCut = radiusAt(bark, cut) || fir.trunk * 0.8, rBase = Math.max(rCut, radiusAt(bark, (SINK * sc.x) / sc.y) || rCut);
+    const h = cut * sc.y, rr = rCut * sc.x;
+    const sm = new THREE.Mesh(new THREE.CylinderGeometry(rr, rBase * sc.x, h, 12, 1, true).translate(0, h / 2, 0), this.still(fir.lods[0][0].material));
     sm.castShadow = sm.receiveShadow = true;
     const cap = new THREE.Mesh(new THREE.CircleGeometry(rr * 1.02, 20), this.grain);
     cap.rotation.x = -Math.PI / 2;
@@ -86,13 +112,13 @@ export class Felling {
     stump.add(sm, cap);
     this.root.add(stump);
     // collider stops just under the cut: the top starts clear of it instead of being shoved off it
-    this.ph.addStatic(this.ph.cylinder(h - 0.04, rr * 1.05), pos, q, this.group);
+    this.ph.addStatic(this.ph.cylinder(h - 0.04, rr), pos, q, this.group);
 
     // top: everything above the cut, scale baked in, driven by a dynamic hull
     const top = new THREE.Group();
     top.position.copy(pos); top.quaternion.copy(q);
     fir.lods[0].forEach((part, k) => {
-      const g = k === 0 ? raiseBelow(part.geometry, cut) : part.geometry.clone();
+      const g = k === 0 ? raiseBelow(part.geometry, cut, rCut) : part.geometry.clone();
       const m = new THREE.Mesh(g.applyMatrix4(S), this.still(part.material));
       m.castShadow = true; m.receiveShadow = true;
       top.add(m);
