@@ -1,0 +1,106 @@
+import * as THREE from 'three/webgpu';
+import { pass, mrt, output, vec2, vec4, uniform, color, packNormalToRGB, normalViewGeometry, renderOutput } from 'three/tsl';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { sharpen } from 'three/addons/tsl/display/SharpenNode.js';
+import { chromaticAberration } from 'three/addons/tsl/display/ChromaticAberrationNode.js';
+import { kuwahara } from './kuwahara';
+import type { N } from './types';
+import { outlines, grade, paper } from './finish';
+
+export type Quality = 'off' | 'generalized' | 'anisotropic';
+
+/**
+ * Reel chain: Lens Distortion -> Glare -> Kuwahara -> Diamond Sharpen.
+ * Ours: scene(MRT) -> bloom -> Kuwahara @scale -> RCAS -> outlines -> CA -> tonemap -> grade -> paper.
+ * Painted things before Kuwahara, crisp things after it.
+ */
+export function createPipeline(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
+  const P = {
+    quality: 'anisotropic' as Quality,
+    scale: 0.5,
+    radius: uniform(6),
+    crispRadius: uniform(2),
+    camSpeed: uniform(0),
+    camSpeedFalloff: uniform(0.6),
+    sharpness: uniform(12),
+    alpha: uniform(4),
+    sharpen: uniform(0.6),
+    bloomStrength: uniform(0.9),
+    bloomRadius: uniform(0.7),
+    bloomThreshold: uniform(0.1),
+    /** share of the whole frame fed to bloom (the reel's Glare on everything), on top of the flower mask */
+    bloomAll: uniform(0.2),
+    outlineStrength: uniform(0.4),
+    outlineThickness: uniform(1.2),
+    outlineWobble: uniform(1.5),
+    outlineFps: uniform(10),
+    outlineColor: uniform(color(0xf3efe2)),
+    outlineDepthWeight: uniform(25),
+    outlineNormalWeight: uniform(0.2),
+    ca: uniform(0.3),
+    saturation: uniform(1.2),
+    contrast: uniform(1.05),
+    shadowTint: uniform(color(0x35523f)),
+    highlightTint: uniform(color(0xfff3dc)),
+    flowerBoost: uniform(1.4),
+    paperStrength: uniform(0.1),
+    grain: uniform(0.04),
+    vignette: uniform(0.25),
+  };
+
+  const scenePass = pass(scene, camera);
+  scenePass.setMRT(mrt({
+    output,
+    normal: packNormalToRGB(normalViewGeometry),
+    mask: vec4(0, 0, 0, 1), // r = bloom, g = crisp; materials override via mrtNode
+  })
+    // additive VFX (fireflies) must not overwrite normals/mask behind them
+    .setBlendMode('normal', new THREE.BlendMode(THREE.MaterialBlending))
+    .setBlendMode('mask', new THREE.BlendMode(THREE.MaterialBlending)));
+  const col = scenePass.getTextureNode('output');
+  const nrm = scenePass.getTextureNode('normal');
+  const msk = scenePass.getTextureNode('mask');
+  const dep = scenePass.getTextureNode('depth');
+
+  const bloomPass = bloom(col.mul(msk.r.add(P.bloomAll)), P.bloomStrength, P.bloomRadius, P.bloomThreshold);
+
+  const pipeline = new THREE.RenderPipeline(renderer);
+  pipeline.outputColorTransform = false;
+
+  function build() {
+    let c: N = col.add(bloomPass);
+    if (P.quality !== 'off') {
+      c = kuwahara(c, {
+        mode: P.quality,
+        resolutionScale: P.scale,
+        radius: P.radius,
+        crispRadius: P.crispRadius,
+        camSpeed: P.camSpeed,
+        camSpeedFalloff: P.camSpeedFalloff,
+        sharpness: P.sharpness,
+        alpha: P.alpha,
+        mask: msk,
+      });
+    }
+    // tone map before RCAS (its limiter assumes 0..1); lines + CA then live in display space
+    c = renderOutput(c);
+    if (P.quality !== 'off') c = sharpen(c, P.sharpen);
+    c = outlines(c, {
+      depth: dep, normal: nrm, camera,
+      strength: P.outlineStrength, thickness: P.outlineThickness, wobble: P.outlineWobble,
+      fps: P.outlineFps, color: P.outlineColor,
+      depthWeight: P.outlineDepthWeight, normalWeight: P.outlineNormalWeight,
+    });
+    c = (chromaticAberration as N)(c, P.ca, vec2(0.5, 0.5), 1.1); // r187: null centre crashes despite the docs
+    c = grade(c, {
+      mask: msk, saturation: P.saturation, contrast: P.contrast,
+      shadowTint: P.shadowTint, highlightTint: P.highlightTint, flowerBoost: P.flowerBoost,
+    });
+    c = paper(c, { strength: P.paperStrength, grain: P.grain, vignette: P.vignette });
+    pipeline.outputNode = c;
+    pipeline.needsUpdate = true;
+  }
+  build();
+
+  return { pipeline, params: P, rebuild: build };
+}
