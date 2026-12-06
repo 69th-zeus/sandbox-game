@@ -331,7 +331,8 @@ renderer.setAnimationLoop(() => {
       hitStop = Math.max(hitStop, h.hitstop);
       shake.add(h.shake);
       impact.hit(h.point, h.heavy);
-      particles.emit(h.target.fx === 'blood' || h.target.fx === 'feathers' ? 'chips' : h.target.fx, h.point, // stopgap until fx adds blood / feathers _d.copy(h.dir).negate().setY(0.6).normalize(), h.heavy ? 26 : 14);
+      // stopgap until fx adds blood / feathers particles
+      particles.emit(h.target.fx === 'blood' || h.target.fx === 'feathers' ? 'chips' : h.target.fx, h.point, _d.copy(h.dir).negate().setY(0.6).normalize(), h.heavy ? 26 : 14);
       particles.emit('dust', h.point, _d.set(0, 1, 0), h.heavy ? 6 : 2);
       wildlife.alarm(h.point, !h.target.alive() ? 30 : h.heavy ? 18 : 10); // a falling tree or smashed prop carries furthest
       if (h.target.kind === 'tree') particles.emit('needles', _v.set(h.target.x, h.target.y0 + 4, h.target.z), _d.set(0, -1, 0), h.heavy ? 60 : 18);
