@@ -7,6 +7,10 @@ import { createField } from './world/height';
 import { buildWorld } from './world';
 import { fogDrift, clouds, wind } from './world/wind';
 import { buildKnight } from './knight';
+import { groundAt } from './world/terrain';
+import { createInput } from './game/input';
+import { Controller } from './game/controller';
+import { CameraRig } from './game/camera';
 import type { N } from './painterly/types';
 
 const qs = new URLSearchParams(location.search);
@@ -54,7 +58,10 @@ const sun = new THREE.DirectionalLight(0xfff1dc, 1.15); // overcast: soft key, t
 sun.position.set(30, 45, 20);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
-Object.assign(sun.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 140 });
+// follows the knight (see loop), so a tight frustum is enough: sharper and fewer casters per shadow pass
+const SHADOW_HALF = 32;
+Object.assign(sun.shadow.camera, { left: -SHADOW_HALF, right: SHADOW_HALF, top: SHADOW_HALF, bottom: -SHADOW_HALF, near: 1, far: 140 });
+const SUN_OFFSET = sun.position.clone();
 sun.shadow.bias = -0.0005;
 scene.add(sun, sun.target);
 const rim = new THREE.DirectionalLight(0x9ec3ff, 0.7);
@@ -69,17 +76,20 @@ knight.position.set(0, field.heightAt(0, 0), 0);
 groundFogHeight.value = knight.position.y + 1.6;
 scene.add(knight);
 
+// --- player + cameras (M2). ?orbit = free look-dev orbit camera instead
+const SIZE = 160;
+const ground = (x: number, z: number) => groundAt(field, SIZE, x, z);
+const controller = new Controller(ground, world.colliders, SIZE / 2 - 22);
+controller.place(0, 0);
+const rig = new CameraRig(camera, ground, controller.raycastTrunks.bind(controller));
+rig.yaw = Math.PI / 4; // face the flower meadow
+const input = createInput(renderer.domElement);
+const orbitMode = qs.has('orbit');
+
 const controls = new OrbitControls(camera, renderer.domElement);
+controls.enabled = orbitMode;
 controls.target.set(0, knight.position.y + 1.1, 0);
-// pick the orbit angle (favouring the +x/+z flower side) where the ground leaves the camera most headroom
-{
-  let best = -Infinity;
-  for (let i = 0; i < 16; i++) {
-    const a = (i / 16) * Math.PI * 2, x = Math.sin(a) * 7, z = Math.cos(a) * 7;
-    const room = knight.position.y + 2.6 - field.heightAt(x, z) + 0.6 * Math.cos(a - Math.PI / 4);
-    if (room > best) { best = room; camera.position.set(x, Math.max(knight.position.y + 2.6, field.heightAt(x, z) + 1.6), z); }
-  }
-}
+camera.position.set(-5, knight.position.y + 2.6, -5);
 controls.enableDamping = true;
 controls.maxDistance = 40;
 controls.update();
@@ -138,17 +148,44 @@ const fwd = new THREE.Vector3();
 let fpsAcc = 0, fpsFrames = 0, fps = 0;
 camera.getWorldDirection(prevFwd);
 
+const STEP = 1 / 60; // fixed simulation rate: 120/144 Hz panels don't change gameplay
+let acc = 0;
+const prevPos = new THREE.Vector3().copy(controller.pos);
+const wish = new THREE.Vector2();
+const snap = (v: number, q: number) => Math.round(v / q) * q;
+
 renderer.setAnimationLoop(() => {
   clock.update();
   const dt = Math.min(clock.getDelta(), 0.1);
   const t = clock.getElapsed();
 
-  controls.autoRotate = test.stressOrbit;
-  controls.autoRotateSpeed = test.orbitSpeed;
-  controls.update(dt);
-  // M1 has no camera collision yet: keep the orbit camera out of the hills (culled hill = sky shows through)
-  const minY = field.heightAt(camera.position.x, camera.position.z) + 0.6;
-  if (camera.position.y < minY) camera.position.y = minY;
+  if (orbitMode) {
+    controls.autoRotate = test.stressOrbit;
+    controls.autoRotateSpeed = test.orbitSpeed;
+    controls.update(dt);
+    const minY = field.heightAt(camera.position.x, camera.position.z) + 0.6;
+    if (camera.position.y < minY) camera.position.y = minY;
+  } else {
+    const { dx, dy } = input.takeLook();
+    rig.look(dx, dy);
+    if (input.take('toggleView')) rig.mode = rig.mode === 'third' ? 'first' : 'third';
+    acc += dt;
+    while (acc >= STEP) {
+      prevPos.copy(controller.pos);
+      rig.moveDir(input.moveX, input.moveY, wish);
+      controller.step(STEP, wish, input.sprint, input.take('jump'), input.take('roll'), rig.mode === 'first' ? rig.yaw : null);
+      acc -= STEP;
+    }
+    knight.position.lerpVectors(prevPos, controller.pos, acc / STEP); // render-interpolated
+    knight.rotation.y = controller.yaw;
+    knight.visible = rig.mode === 'third';
+    rig.update(dt, knight.position, null, input.sprint && controller.speed > 5);
+  }
+
+  // shadow frustum follows the knight, snapped to shadow texels so edges don't crawl
+  const texel = (2 * SHADOW_HALF) / sun.shadow.mapSize.x;
+  sun.target.position.set(snap(knight.position.x, texel), knight.position.y, snap(knight.position.z, texel));
+  sun.position.copy(sun.target.position).add(SUN_OFFSET);
 
   // camera angular speed (rad/s) drives the Kuwahara radius falloff (R2)
   camera.getWorldDirection(fwd);
@@ -165,9 +202,11 @@ renderer.setAnimationLoop(() => {
     hud.innerHTML =
       `${backend} | ${onIGPU ? `<span class="bad">${gpu} (iGPU: enable chrome://flags/#force-high-performance-gpu)</span>` : gpu}\n` +
       `${fps.toFixed(0)} fps | ${renderer.domElement.width}x${renderer.domElement.height} | kuwahara ${P.quality} @${P.scale} | seed ${seed}\n` +
+      (orbitMode ? '' : `${input.locked() ? 'WASD move | Shift sprint | Space jump | Ctrl/C roll | V 1st/3rd person | Esc release mouse' : 'click the view to control the knight'}
+`) +
       `gpu ${renderer.info.render.timestamp ? renderer.info.render.timestamp.toFixed(1) + ' ms' : 'n/a'} | draws ${renderer.info.render.drawCalls} | tris ${(renderer.info.render.triangles / 1e3).toFixed(0)}k | cam ${P.camSpeed.value.toFixed(2)} rad/s`;
   }
 });
 
 // dev handle for console tuning: dbg.P.ca.value = 0 etc.
-Object.assign(window, { dbg: { P, rebuild, camera, controls, scene, renderer, fogDensity, groundFogDensity, groundFogHeight, fogColor, sun, rim } });
+Object.assign(window, { dbg: { P, rebuild, camera, controls, scene, renderer, fogDensity, groundFogDensity, groundFogHeight, fogColor, sun, rim, controller, rig, knight } });

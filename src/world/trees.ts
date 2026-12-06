@@ -7,6 +7,7 @@ import { groundAt, trails, smooth01 } from './terrain';
 import { windSway } from './wind';
 import { painterlyMaterial } from '../painterly/material';
 import type { WorldPart } from './index';
+import type { Collider } from '../game/controller';
 import type { N } from '../painterly/types';
 
 type Rand = () => number;
@@ -143,6 +144,8 @@ export function buildTrees(scene: THREE.Scene, field: Field, size: number): Worl
   const half = size / 2 - 8; // trees past size/2-20 sink into the edge dip with groundAt
   const g = Math.floor(half / CELL);
   const slots = variants.map(() => ({ m: [] as THREE.Matrix4[], leaf: [] as THREE.Color[], bark: [] as THREE.Color[] }));
+  const colliders: Collider[] = [];
+  const trunkR = variants.map((v) => (v.conifer ? 0.24 : 0.34) * 1.15); // base radius incl. part of the root flare
   const q = new THREE.Quaternion(), e = new THREE.Euler(), p = new THREE.Vector3(), sc = new THREE.Vector3();
   for (let gx = -g; gx < g; gx++) {
     for (let gz = -g; gz < g; gz++) {
@@ -163,6 +166,7 @@ export function buildTrees(scene: THREE.Scene, field: Field, size: number): Worl
       sc.set(s, s * (0.9 + 0.2 * cr()), s);
       const slot = slots[vi];
       slot.m.push(new THREE.Matrix4().compose(p, q, sc));
+      colliders.push({ x, z, r: trunkR[vi] * s });
       slot.leaf.push(variants[vi].conifer
         ? new THREE.Color().setHSL(0.32 + 0.08 * cr(), 0.34 + 0.14 * cr(), 0.27 + 0.08 * cr(), THREE.SRGBColorSpace)
         : new THREE.Color().setHSL(0.21 + 0.08 * cr(), 0.42 + 0.16 * cr(), 0.36 + 0.1 * cr(), THREE.SRGBColorSpace));
@@ -209,9 +213,10 @@ export function buildTrees(scene: THREE.Scene, field: Field, size: number): Worl
     p.set(x, y, z);
     q.setFromEuler(e.set(0, rr() * Math.PI * 2, 0));
     rm.push(new THREE.Matrix4().compose(p, q, sc));
+    if (rad > 0.5) colliders.push({ x, z, r: rad * 0.75 }); // small rocks are stepped over
     rcs.push(new THREE.Color().setScalar(0.8 + 0.35 * rr()));
   }
   add(rock, rockMat, rm, rcs, 'rocks');
 
-  return {};
+  return { colliders };
 }
