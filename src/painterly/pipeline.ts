@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { pass, mrt, output, vec2, vec4, uniform, color, packNormalToRGB, normalViewGeometry, renderOutput } from 'three/tsl';
+import { pass, mrt, output, vec2, vec4, uniform, color, packNormalToRGB, normalViewGeometry, renderOutput, rtt } from 'three/tsl';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { sharpen } from 'three/addons/tsl/display/SharpenNode.js';
 import { chromaticAberration } from 'three/addons/tsl/display/ChromaticAberrationNode.js';
@@ -8,6 +8,8 @@ import type { N } from './types';
 import { outlines, grade, paper } from './finish';
 
 export type Quality = 'off' | 'generalized' | 'anisotropic';
+
+const named = (n: N, name: string): N => Object.assign(n, { name });
 
 /**
  * Reel chain: Lens Distortion -> Glare -> Kuwahara -> Diamond Sharpen.
@@ -57,6 +59,10 @@ export function createPipeline(renderer: THREE.WebGPURenderer, scene: THREE.Scen
     // additive VFX (fireflies) must not overwrite normals/mask behind them
     .setBlendMode('normal', new THREE.BlendMode(THREE.MaterialBlending))
     .setBlendMode('mask', new THREE.BlendMode(THREE.MaterialBlending)));
+  // normal + mask only need 8 bits: halves their bandwidth (the iGPU is fill/bandwidth bound)
+  scenePass.getTexture('normal').type = THREE.UnsignedByteType;
+  scenePass.getTexture('mask').type = THREE.UnsignedByteType;
+  scenePass.name = 'Scene (MRT)';
   const col = scenePass.getTextureNode('output');
   const nrm = scenePass.getTextureNode('normal');
   const msk = scenePass.getTextureNode('mask');
@@ -84,14 +90,15 @@ export function createPipeline(renderer: THREE.WebGPURenderer, scene: THREE.Scen
     }
     // tone map before RCAS (its limiter assumes 0..1); lines + CA then live in display space
     c = renderOutput(c);
-    if (P.quality !== 'off') c = sharpen(c, P.sharpen);
+    // named RTTs so the Inspector's Performance tab reads as passes, not a stack of "RTT" (names become WGSL identifiers: no spaces)
+    if (P.quality !== 'off') c = sharpen(named(rtt(c), 'tonemapped'), P.sharpen);
     c = outlines(c, {
       depth: dep, normal: nrm, camera,
       strength: P.outlineStrength, thickness: P.outlineThickness, wobble: P.outlineWobble,
       fps: P.outlineFps, color: P.outlineColor,
       depthWeight: P.outlineDepthWeight, normalWeight: P.outlineNormalWeight,
     });
-    c = (chromaticAberration as N)(c, P.ca, vec2(0.5, 0.5), 1.1); // r187: null centre crashes despite the docs
+    c = (chromaticAberration as N)(named(rtt(c), 'sharpenedOutlined'), P.ca, vec2(0.5, 0.5), 1.1); // r187: null centre crashes despite the docs
     c = grade(c, {
       mask: msk, saturation: P.saturation, contrast: P.contrast,
       shadowTint: P.shadowTint, highlightTint: P.highlightTint, flowerBoost: P.flowerBoost,

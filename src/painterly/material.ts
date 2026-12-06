@@ -1,10 +1,10 @@
 import * as THREE from 'three/webgpu';
 import {
-  color, float, vec3, vec4, mix, mrt, positionWorld, positionView, normalViewGeometry,
-  cameraViewMatrix, faceDirection, mx_fractal_noise_vec3, mx_fractal_noise_float, mx_worley_noise_float,
+  color, float, vec3, vec4, mix, mrt, positionWorld, positionView, normalViewGeometry, cameraViewMatrix, faceDirection,
 } from 'three/tsl';
 import type { N } from './types';
 import { cloudShade } from '../world/wind';
+import { triplanar } from './noise';
 
 export interface PainterlyOptions {
   color: THREE.ColorRepresentation;
@@ -55,16 +55,15 @@ export function painterlyMaterial(o: PainterlyOptions) {
   // back faces of DoubleSide meshes (cape, petals) need the normal flipped toward the camera
   const nGeo = (o.side === THREE.DoubleSide ? normalViewGeometry.mul(faceDirection) : normalViewGeometry) as typeof normalViewGeometry;
 
-  // colour variation: big soft patches, like loaded brush strokes
-  const n = mx_fractal_noise_float(p.mul(0.35), 2, 2, 0.5).mul(0.5).add(0.5).clamp(0, 1);
+  // colour variation: big soft patches, like loaded brush strokes (baked noise: ~10x cheaper than mx_* per pixel)
+  const n: N = triplanar(p.mul(0.05)).r;
   m.colorNode = mix(color(c1), color(c2), n.mul(o.jitter ?? 0.6)).mul(cloudShade());
 
-  // brushy normals: fractal noise + worley cells, linear-light style, rotated into view space
+  // brushy normals: fbm + worley cells, linear-light style, rotated into view space
   const strength = o.brushStrength ?? 0.35;
   if (strength > 0) {
-    const nv = mx_fractal_noise_vec3(p, 2, 2, 0.5);
-    const w = mx_worley_noise_float(p.mul(1.7)).sub(0.5);
-    const perturbWorld = nv.add(vec3(w)).mul(strength);
+    const t: N = triplanar(p.mul(0.14));
+    const perturbWorld = t.rgb.sub(0.5).mul(2).add(vec3(t.a.sub(0.5))).mul(strength);
     const perturbView = cameraViewMatrix.mul(vec4(perturbWorld, 0)).xyz;
     m.normalNode = nGeo.add(perturbView).normalize();
   }

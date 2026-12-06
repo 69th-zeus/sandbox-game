@@ -82,7 +82,7 @@ export function kuwahara(input: N, o: KuwaharaOptions): N {
   // of the full-res scene is a free 2x2 box downsample. Clamp: an overflowed half-float (+Inf) pixel
   // would give Inf/Inf = NaN and blot out a whole kernel disk.
   const hdr = input.rgb.clamp(0, 65504);
-  const src: N = rtt(vec4(hdr.div(hdr.add(1)), 1), null, null, opts);
+  const src: N = Object.assign(rtt(vec4(hdr.div(hdr.add(1)), 1), null, null, opts), { name: 'kuwaharaSource' });
 
   let tensor: N = null;
   if (o.mode === 'anisotropic') {
@@ -100,7 +100,7 @@ export function kuwahara(input: N, o: KuwaharaOptions): N {
       const gy = l0.add(m0.mul(2)).add(r0).sub(l2).sub(m2.mul(2)).sub(r2).mul(4).toVar();
       return vec4(gx.dot(gx), gy.dot(gy), gx.dot(gy), 1);
     });
-    tensor = gaussianBlur(rtt(sobel(), null, null, opts), null, 2);
+    tensor = gaussianBlur(Object.assign(rtt(sobel(), null, null, opts), { name: 'structureTensor' }), null, 2);
   }
 
   const taps = sectorTaps(GRID[o.mode]);
@@ -155,7 +155,7 @@ export function kuwahara(input: N, o: KuwaharaOptions): N {
     return vec4(sum.div(wsum), 1);
   });
 
-  const kuw: N = rtt(filter(), null, null, opts);
+  const kuw: N = Object.assign(rtt(filter(), null, null, opts), { name: 'kuwaharaFilter' });
   const x = kuw.rgb.min(0.999);
   return vec4(x.div(float(1).sub(x)), 1);
 }

@@ -14,7 +14,8 @@ const seed = Number(qs.get('seed') ?? 1);
 const hud = document.getElementById('hud')!;
 
 // --- renderer -------------------------------------------------------------
-const renderer = new THREE.WebGPURenderer({ antialias: false });
+// powerPreference is honoured on macOS/Linux; Chrome on Windows ignores it (use chrome://flags/#force-high-performance-gpu)
+const renderer = new THREE.WebGPURenderer({ antialias: false, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Number(qs.get('dpr') ?? 1));
 renderer.setSize(innerWidth, innerHeight);
 // Neutral keeps saturation (AgX greyed the greens); the reel is punchy
@@ -31,7 +32,7 @@ await renderer.init();
 const backend = (renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend ? 'WebGPU' : 'WebGL2 fallback';
 let gpu = 'unknown';
 try {
-  const info = (await navigator.gpu?.requestAdapter())?.info;
+  const info = (await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' }))?.info; // same options as the renderer
   if (info) gpu = [info.vendor, info.architecture, info.description || info.device].filter(Boolean).join(' / ');
 } catch { /* WebGPU unavailable */ }
 const onIGPU = /intel/i.test(gpu);
@@ -162,9 +163,9 @@ renderer.setAnimationLoop(() => {
   if (fpsAcc > 0.5) {
     fps = fpsFrames / fpsAcc; fpsAcc = 0; fpsFrames = 0;
     hud.innerHTML =
-      `${backend} | ${onIGPU ? `<span class="bad">${gpu} (iGPU: set Chrome to High performance)</span>` : gpu}\n` +
+      `${backend} | ${onIGPU ? `<span class="bad">${gpu} (iGPU: enable chrome://flags/#force-high-performance-gpu)</span>` : gpu}\n` +
       `${fps.toFixed(0)} fps | ${renderer.domElement.width}x${renderer.domElement.height} | kuwahara ${P.quality} @${P.scale} | seed ${seed}\n` +
-      `cam ${P.camSpeed.value.toFixed(2)} rad/s | draws ${renderer.info.render.drawCalls} | tris ${(renderer.info.render.triangles / 1e3).toFixed(0)}k`;
+      `gpu ${renderer.info.render.timestamp ? renderer.info.render.timestamp.toFixed(1) + ' ms' : 'n/a'} | draws ${renderer.info.render.drawCalls} | tris ${(renderer.info.render.triangles / 1e3).toFixed(0)}k | cam ${P.camSpeed.value.toFixed(2)} rad/s`;
   }
 });
 
