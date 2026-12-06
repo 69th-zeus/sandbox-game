@@ -26,6 +26,8 @@ export class InstancedLOD {
   private lastCam = new THREE.Vector3(Infinity, 0, 0);
   private lastQuat = new THREE.Quaternion();
   private radius: number;
+  /** first re-bucket keeps every level visible (count 0 draws nothing) so pipelines compile before levels pop in */
+  private warm = true;
 
   constructor(
     name: string,
@@ -48,10 +50,12 @@ export class InstancedLOD {
       const mesh = new THREE.InstancedMesh(part.geometry, part.material, Math.max(1, matrices.length));
       mesh.name = `${name}.lod${li}.${pi}`;
       mesh.count = 0;
+      mesh.visible = false; // empty levels skip the render list (and the shadow pass) entirely
       mesh.frustumCulled = false; // we cull per instance
       mesh.castShadow = lvl.castShadow ?? li === 0;
       mesh.receiveShadow = true;
-      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      // static usage on purpose: in r187 a DynamicDrawUsage attribute re-uploads in full on every render call
+      // (main + shadow pass) even when nothing changed; update() uploads just the used range on re-bucket instead
       if (colors) mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(matrices.length * 3), 3);
       this.group.add(mesh);
       return mesh;
@@ -76,11 +80,11 @@ export class InstancedLOD {
       _sphere.radius = this.radius * m.getMaxScaleOnAxis();
       const d2 = _sphere.center.distanceToSquared(_p);
       if (d2 > cull2) continue;
-      // shadow casters just off-screen still matter close by: only cull past 30 m
-      if (d2 > 900 && !_frustum.intersectsSphere(_sphere)) continue;
       const d = Math.sqrt(d2);
       let li = 0;
       while (li < this.levels.length - 1 && d > this.levels[li].maxDist) li++;
+      // shadow casters just off-screen still matter close by: only cull those past 30 m
+      if ((d2 > 900 || !this.meshes[li][0].castShadow) && !_frustum.intersectsSphere(_sphere)) continue;
       const k = counts[li]++;
       for (const mesh of this.meshes[li]) {
         mesh.setMatrixAt(k, m);
@@ -89,10 +93,17 @@ export class InstancedLOD {
     }
     this.meshes.forEach((parts, li) => {
       for (const mesh of parts) {
-        mesh.count = counts[li];
+        const n = (mesh.count = counts[li]);
+        mesh.visible = n > 0 || this.warm;
+        if (!n) continue;
+        mesh.instanceMatrix.addUpdateRange(0, n * 16);
         mesh.instanceMatrix.needsUpdate = true;
-        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+        if (mesh.instanceColor) {
+          mesh.instanceColor.addUpdateRange(0, n * 3);
+          mesh.instanceColor.needsUpdate = true;
+        }
       }
     });
+    this.warm = false;
   }
 }

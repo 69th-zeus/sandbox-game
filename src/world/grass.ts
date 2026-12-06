@@ -19,7 +19,7 @@ export const grass = {
   fadeEnd: uniform(70),
 };
 
-const BLADES = 7;
+const BLADES = 11;
 const CELL = 0.75; // jittered-grid spacing (m); ~45k candidates on a 160 m patch before forest thinning
 
 /**
@@ -37,8 +37,8 @@ function clumpGeometry(seed: number) {
     const ca = Math.cos(a), sa = Math.sin(a);
     const r0 = 0.03 + r() * 0.06; // base offset from the clump centre
     const lean = 0.1 + r() * 0.25; // outward lean of the tip
-    const h = 0.55 + r() * 0.45;
-    const w = 0.07 + r() * 0.05; // half base width
+    const h = 0.45 + r() * 0.55;
+    const w = 0.028 + r() * 0.03; // half base width: thin blades read as real grass, fat ones as toys
     const tri = [
       [ca * r0 + sa * w, 0, sa * r0 - ca * w],
       [ca * r0 - sa * w, 0, sa * r0 + ca * w],

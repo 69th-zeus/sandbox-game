@@ -13,6 +13,7 @@
     "three": "0.187.0"
   },
   "devDependencies": {
+    "@gltf-transform/cli": "^4.5.1",
     "@types/three": "0.187.0",
     "typescript": "7.0.2",
     "vite": "8.4.1"

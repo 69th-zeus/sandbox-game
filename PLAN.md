@@ -254,6 +254,14 @@ The reel is a **Blender EEVEE "2.5D realtime"** showcase. It is real-time 3D wit
 | M8 | Performance and quality tiers (including an iGPU tier), shader warm-up, KTX2/meshopt | 3-5 | Runs on the Intel UHD at a lower tier |
 | M9 | Platform decision against the §4 triggers | — | Stay on Three.js or plan the Unreal move (upgrade the PC first) |
 
+**Progress (2026-12-06):**
+- **M0 and M1:** done.
+- **M2:** done except Rapier. The controller is kinematic (heightfield plus circle colliders); Rapier moves to M4, where tree felling needs rigid bodies.
+- **Pulled forward from M4/M8:**
+  - High-fidelity assets: The Forgotten Knight, the fir pack with LODs, Poly Haven props and ground PBR.
+  - Instanced distance LODs.
+  - A first iGPU tier: 0.75 render scale, 1024 shadow map, generalized Kuwahara.
+
 ---
 
 ## 10. Decisions for you

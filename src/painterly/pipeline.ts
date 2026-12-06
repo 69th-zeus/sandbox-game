@@ -39,7 +39,7 @@ export function createPipeline(renderer: THREE.WebGPURenderer, scene: THREE.Scen
     outlineColor: uniform(color(0xf3efe2)),
     outlineDepthWeight: uniform(25),
     outlineNormalWeight: uniform(0.2),
-    ca: uniform(0.3),
+    ca: uniform(0.15), // 0.3 fringed every foliage/sky edge orange-blue
     saturation: uniform(1.2),
     contrast: uniform(1.05),
     shadowTint: uniform(color(0x35523f)),

@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import {
-  color, float, vec3, vec4, mix, mrt, positionWorld, positionView, normalViewGeometry, cameraViewMatrix, faceDirection,
+  color, float, vec2, vec3, vec4, mix, mrt, positionWorld, positionView, normalViewGeometry, normalView, cameraViewMatrix, faceDirection,
+  materialColor, materialEmissive, materialOpacity, packNormalToRGB, smoothstep, texture, textureSize, uv, dFdx, dFdy, log2, max,
 } from 'three/tsl';
 import type { N } from './types';
 import { cloudShade } from '../world/wind';
@@ -81,5 +82,62 @@ export function painterlyMaterial(o: PainterlyOptions) {
   if ((o.bloom ?? 0) > 0 || (o.crisp ?? 0) > 0) {
     m.mrtNode = mrt({ mask: vec4(o.bloom ?? 0, o.crisp ?? 0, 0, 1) });
   }
+  return m;
+}
+
+export interface PainterlyLoadedOptions {
+  rim?: number;
+  rimColor?: THREE.ColorRepresentation;
+  /** 0..1 MRT mask.r -> selective bloom */
+  bloom?: number;
+  /** 0..1 MRT mask.g -> smaller Kuwahara radius (hero, enemies) */
+  crisp?: number;
+  /** extra emissive multiplier (glTF emissive strengths are authored for other renderers) */
+  emissiveScale?: number;
+  /** outline pass draws on it; defaults to false for alpha-tested cards (foliage would scribble) */
+  ink?: boolean;
+  /** dissolve alpha-tested cards within ~1.5 m of the lens (default true); off for the hero's cloak */
+  nearFade?: boolean;
+}
+
+const COPY = [
+  'name', 'color', 'map', 'normalMap', 'normalScale', 'roughness', 'metalness', 'roughnessMap', 'metalnessMap',
+  'emissive', 'emissiveMap', 'emissiveIntensity', 'aoMap', 'aoMapIntensity', 'alphaMap', 'alphaTest', 'opacity',
+  'transparent', 'side', 'vertexColors', 'flatShading',
+] as const;
+
+/**
+ * A glTF (MeshStandardMaterial) material in the painterly look: keeps every map, multiplies in the
+ * drifting cloud shade, adds the reel's fresnel rim and the MRT mask. Set `.positionNode` for wind.
+ */
+export function painterlyFromLoaded(src: THREE.Material, o: PainterlyLoadedOptions = {}) {
+  const m = new THREE.MeshStandardNodeMaterial();
+  const from = src as unknown as Record<string, unknown>, to = m as unknown as Record<string, unknown>;
+  for (const k of COPY) {
+    const v = from[k] as { clone?: () => unknown; isTexture?: boolean } | undefined;
+    if (v !== undefined) to[k] = v && v.clone && !v.isTexture ? v.clone() : v; // own Color/Vector2, shared textures
+  }
+  // cloud shade must not touch alpha: the shadow pass tests map.a * colorNode.a, the main pass diffuse.a * opacity
+  m.colorNode = vec4(materialColor.rgb.mul(cloudShade()), 1);
+  if (m.map) {
+    let a: N = (materialColor as N).a; // typed vec3, but carries map alpha at runtime
+    if (m.alphaTest > 0) {
+      // alpha-tested cards thin out as mips average alpha away: scale alpha up per mip level so far crowns stay solid
+      const t: N = uv().mul(vec2(textureSize(texture(m.map)) as N));
+      a = a.mul(max(log2(max(dFdx(t).length(), dFdy(t).length())), 0).mul(0.25).add(1));
+      // cards within ~1.5 m of the lens dissolve, so the spring-arm camera never sits inside a crown or fern
+      if (o.nearFade ?? true) a = a.mul(smoothstep(0.5, 1.6, positionView.z.negate()));
+    }
+    m.opacityNode = a.mul(materialOpacity);
+  }
+  const rim = o.rim ?? 0.25;
+  const fres = float(1).sub(normalView.dot(positionView.normalize().negate()).clamp(0, 1)).pow(3);
+  let e: N = materialEmissive.mul(o.emissiveScale ?? 1);
+  if (rim > 0) e = e.add(color(new THREE.Color(o.rimColor ?? 0xbfd8ff)).mul(fres.mul(rim)));
+  m.emissiveNode = e;
+  const out: Record<string, N> = {};
+  if ((o.bloom ?? 0) > 0 || (o.crisp ?? 0) > 0) out.mask = vec4(o.bloom ?? 0, o.crisp ?? 0, 0, 1);
+  if (!(o.ink ?? !(m.alphaTest > 0))) out.normal = vec4(packNormalToRGB(normalViewGeometry), 0); // normal.a = 0: never ink
+  if (Object.keys(out).length) m.mrtNode = mrt(out);
   return m;
 }

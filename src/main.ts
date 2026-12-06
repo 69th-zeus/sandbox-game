@@ -6,7 +6,9 @@ import { createPipeline, type Quality } from './painterly/pipeline';
 import { createField } from './world/height';
 import { buildWorld } from './world';
 import { fogDrift, clouds, wind } from './world/wind';
-import { buildKnight } from './knight';
+import { loadAvatar } from './game/avatar';
+import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
+import { assetUrl } from './assets';
 import { groundAt } from './world/terrain';
 import { createInput } from './game/input';
 import { Controller } from './game/controller';
@@ -40,6 +42,8 @@ try {
   if (info) gpu = [info.vendor, info.architecture, info.description || info.device].filter(Boolean).join(' / ');
 } catch { /* WebGPU unavailable */ }
 const onIGPU = /intel/i.test(gpu);
+// iGPU tier: render the scene at 75% (the painterly post hides it); ?dpr overrides
+if (onIGPU && !qs.has('dpr')) renderer.setPixelRatio(0.75);
 
 // --- scene ------------------------------------------------------------------
 const scene = new THREE.Scene();
@@ -57,7 +61,7 @@ const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 40
 const sun = new THREE.DirectionalLight(0xfff1dc, 1.15); // overcast: soft key, the sky does most of the lighting
 sun.position.set(30, 45, 20);
 sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.mapSize.setScalar(onIGPU ? 1024 : 2048);
 // follows the knight (see loop), so a tight frustum is enough: sharper and fewer casters per shadow pass
 const SHADOW_HALF = 32;
 Object.assign(sun.shadow.camera, { left: -SHADOW_HALF, right: SHADOW_HALF, top: SHADOW_HALF, bottom: -SHADOW_HALF, near: 1, far: 140 });
@@ -67,11 +71,20 @@ scene.add(sun, sun.target);
 const rim = new THREE.DirectionalLight(0x9ec3ff, 0.7);
 rim.position.set(-30, 18, -35);
 scene.add(rim);
-scene.add(new THREE.HemisphereLight(0xe2e9e4, 0x5d7a35, 1.5));
+const hemi = new THREE.HemisphereLight(0xe2e9e4, 0x5d7a35, 1.4);
+scene.add(hemi);
+// overcast pine-forest HDRI, on the knight only (armour reflections): as scene.environment it cost every
+// foliage/ground pixel two PMREM lookups for no visible gain under flat overcast light
+const env = await new HDRLoader().loadAsync(assetUrl('misty_pines_1k.hdr'));
+env.mapping = THREE.EquirectangularReflectionMapping;
 
 const field = createField(seed);
-const world = buildWorld(scene, field, 160);
-const knight = buildKnight();
+const [world, avatar] = await Promise.all([buildWorld(scene, field, 160), loadAvatar()]);
+const knight = avatar.object;
+knight.traverse((o) => {
+  const m = (o as THREE.Mesh).material as THREE.MeshStandardNodeMaterial | undefined;
+  if ((o as THREE.Mesh).isMesh && m) { m.envMap = env; m.envMapIntensity = 0.8; }
+});
 knight.position.set(0, field.heightAt(0, 0), 0);
 groundFogHeight.value = knight.position.y + 1.6;
 scene.add(knight);
@@ -152,6 +165,9 @@ const STEP = 1 / 60; // fixed simulation rate: 120/144 Hz panels don't change ga
 let acc = 0;
 const prevPos = new THREE.Vector3().copy(controller.pos);
 const wish = new THREE.Vector2();
+const ev = { jumped: false, landed: false, rolled: false }; // controller one-step events, latched per frame for the avatar
+const eye = new THREE.Vector3();
+let twos = false;
 const snap = (v: number, q: number) => Math.round(v / q) * q;
 
 renderer.setAnimationLoop(() => {
@@ -165,21 +181,27 @@ renderer.setAnimationLoop(() => {
     controls.update(dt);
     const minY = field.heightAt(camera.position.x, camera.position.z) + 0.6;
     if (camera.position.y < minY) camera.position.y = minY;
+    avatar.update(dt, { speed: 0, state: 'ground', jumped: false, landed: false, rolled: false, attack: false }); // idle for look-dev
   } else {
     const { dx, dy } = input.takeLook();
     rig.look(dx, dy);
     if (input.take('toggleView')) rig.mode = rig.mode === 'third' ? 'first' : 'third';
+    if (input.take('toggleTwos')) twos = !twos;
+    avatar.twos = twos && rig.mode === 'third'; // first-person eye rides the head bone: keep it at 60 Hz
     acc += dt;
     while (acc >= STEP) {
       prevPos.copy(controller.pos);
       rig.moveDir(input.moveX, input.moveY, wish);
       controller.step(STEP, wish, input.sprint, input.take('jump'), input.take('roll'), rig.mode === 'first' ? rig.yaw : null);
+      ev.jumped ||= controller.jumped; ev.landed ||= controller.landed; ev.rolled ||= controller.rolled;
       acc -= STEP;
     }
     knight.position.lerpVectors(prevPos, controller.pos, acc / STEP); // render-interpolated
     knight.rotation.y = controller.yaw;
     knight.visible = rig.mode === 'third';
-    rig.update(dt, knight.position, null, input.sprint && controller.speed > 5);
+    avatar.update(dt, { speed: controller.speed, state: controller.state, ...ev, attack: input.take('attack') });
+    ev.jumped = ev.landed = ev.rolled = false;
+    rig.update(dt, knight.position, rig.mode === 'first' ? avatar.head(eye) : null, input.sprint && controller.speed > 5);
   }
 
   // shadow frustum follows the knight, snapped to shadow texels so edges don't crawl
@@ -202,11 +224,11 @@ renderer.setAnimationLoop(() => {
     hud.innerHTML =
       `${backend} | ${onIGPU ? `<span class="bad">${gpu} (iGPU: enable chrome://flags/#force-high-performance-gpu)</span>` : gpu}\n` +
       `${fps.toFixed(0)} fps | ${renderer.domElement.width}x${renderer.domElement.height} | kuwahara ${P.quality} @${P.scale} | seed ${seed}\n` +
-      (orbitMode ? '' : `${input.locked() ? 'WASD move | Shift sprint | Space jump | Ctrl/C roll | V 1st/3rd person | Esc release mouse' : 'click the view to control the knight'}
+      (orbitMode ? '' : `${input.locked() ? 'WASD move | Shift sprint | Space jump | Ctrl/C roll | LMB attack | V 1st/3rd | T on-twos | Esc release mouse' : 'click the view to control the knight'}
 `) +
       `gpu ${renderer.info.render.timestamp ? renderer.info.render.timestamp.toFixed(1) + ' ms' : 'n/a'} | draws ${renderer.info.render.drawCalls} | tris ${(renderer.info.render.triangles / 1e3).toFixed(0)}k | cam ${P.camSpeed.value.toFixed(2)} rad/s`;
   }
 });
 
 // dev handle for console tuning: dbg.P.ca.value = 0 etc.
-Object.assign(window, { dbg: { P, rebuild, camera, controls, scene, renderer, fogDensity, groundFogDensity, groundFogHeight, fogColor, sun, rim, controller, rig, knight } });
+Object.assign(window, { dbg: { P, rebuild, camera, controls, scene, renderer, fogDensity, groundFogDensity, groundFogHeight, fogColor, sun, rim, controller, rig, knight, avatar, hemi } });

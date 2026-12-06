@@ -80,7 +80,8 @@ export function outlines(input: N, o: OutlineOptions): N {
   const edge = smoothstep(0.3, 0.8, depthEdge.mul(o.depthWeight).add(normalEdge.mul(o.normalWeight)));
   // ponytail: 20->70 m fade hardcoded to the scene fog; also skips the sky (depth 1 -> d = far = 400 m)
   const fade = smoothstep(20, 70, w0.reciprocal()).oneMinus();
-  return vec4(mix(input.rgb, o.color, edge.mul(fade).mul(o.strength)), input.a);
+  // s0.a = 0: the pixel opted out of ink (fireflies, foliage cards), depth edges included
+  return vec4(mix(input.rgb, o.color, edge.mul(fade).mul(o.strength).mul(s0.a)), input.a);
 }
 
 export interface GradeOptions {

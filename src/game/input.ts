@@ -38,7 +38,7 @@ export function createInput(canvas: HTMLElement): Input {
     if (document.pointerLockElement !== canvas) {
       // unadjustedMovement = raw mouse (no OS acceleration); not every browser supports it
       (canvas.requestPointerLock as (o?: object) => Promise<void>)({ unadjustedMovement: true })
-        ?.catch?.(() => canvas.requestPointerLock());
+        ?.catch?.(() => (canvas.requestPointerLock() as unknown as Promise<void> | undefined)?.catch?.(() => {})); // relock within ~1 s of Esc (or in an iframe) rejects; next click retries
       return;
     }
     if (e.button === 0) latched.add('attack');
