@@ -3,11 +3,11 @@
 **A third-person action sandbox in an endless, seeded forest that renders like a moving painting.** It runs in the
 browser with three.js r187, WebGPU and TSL (three.js's node shader language).
 
-<a href="https://drive.google.com/file/d/13U0LkNy0yAEVomnOiegQcUUFEEG8gfvm/view?usp=sharing">
+<a href="https://youtu.be/KHowEy-rO9g">
   <img src="media/combat.gif" alt="The knight fights a troll, spiders and a wendigo in the painterly forest" width="100%">
 </a>
 
-▶ **[Watch the gameplay walkthrough (55 s)](https://drive.google.com/file/d/13U0LkNy0yAEVomnOiegQcUUFEEG8gfvm/view?usp=sharing)**
+▶ **[Watch the gameplay walkthrough (55 s)](https://youtu.be/KHowEy-rO9g)**
 
 | | |
 |---|---|
